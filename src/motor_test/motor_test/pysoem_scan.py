@@ -1,7 +1,7 @@
 import pysoem
 
 
-IFACE = "enx3c18a0256deb"
+IFACE = "robot_interface"
 
 
 

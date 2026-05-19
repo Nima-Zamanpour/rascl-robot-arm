@@ -5,7 +5,7 @@ Watch the motor and note which step reaches which clock position.
 import pysoem
 import time
 
-IFACE = "enx3c18a0256deb"
+IFACE = "robot_interface"
 COUNTS_PER_REV = 1296000  # measured: 1080000 counts = 300°, so 360° = 1296000
 
 

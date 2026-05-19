@@ -3,6 +3,7 @@ ROS2 Node: Clock Motor Controller
 Controls the RASCL clock hand via EtherCAT (PySOEM) using Profile Position Mode.
 Accepts clock hour commands via a ROS2 topic or runs a predefined sequence.
 """
+import os
 import time
 import rclpy
 from rclpy.node import Node
@@ -10,8 +11,21 @@ from std_msgs.msg import Int32
 import pysoem
 
 
-IFACE = "eth0"  # Default interface, override via ROS2 parameter
+IFACE = "robot_interface"  # Lab workstation interface name (USB dongle)
 COUNTS_PER_REV = 1320000  # measured: one full revolution
+
+
+def detect_interface():
+    """Auto-detect EtherCAT interface (first non-lo/eth0/docker interface)."""
+    skip = {"lo", "eth0", "docker0"}
+    try:
+        interfaces = os.listdir("/sys/class/net/")
+        for iface in interfaces:
+            if iface not in skip and not iface.startswith("docker") and not iface.startswith("veth"):
+                return iface
+    except OSError:
+        pass
+    return IFACE
 
 # Clock positions in encoder counts (absolute, relative to home)
 CLOCK_POSITION = {
@@ -42,6 +56,10 @@ class ClockController(Node):
         self.declare_parameter("auto_run", True)
 
         self.iface = self.get_parameter("interface").value
+        # Auto-detect if using default and it doesn't exist
+        if self.iface == IFACE and not os.path.exists(f"/sys/class/net/{self.iface}"):
+            detected = detect_interface()
+            self.iface = detected
         self.sequence = self.get_parameter("sequence").value
         self.auto_run = self.get_parameter("auto_run").value
 

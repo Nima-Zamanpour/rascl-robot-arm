@@ -5,7 +5,7 @@ This helps determine the actual COUNTS_PER_REV for your motor.
 import pysoem
 import time
 
-IFACE = "enx3c18a0256deb"
+IFACE = "robot_interface"
 TEST_COUNTS = 360000  # move this many counts, observe how far it turns
 
 

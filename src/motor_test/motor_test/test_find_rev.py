@@ -8,7 +8,7 @@ Type 'small' to switch to small steps.
 import pysoem
 import time
 
-IFACE = "enx3c18a0256deb"
+IFACE = "robot_interface"
 BIG_STEP = 100000
 SMALL_STEP = 5000
 

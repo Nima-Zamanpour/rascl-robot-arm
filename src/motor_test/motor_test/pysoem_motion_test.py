@@ -1,10 +1,27 @@
 import time
 import sys
+import os
 import pysoem
 
 
-# Default interface, can be overridden via command line: python3 pysoem_motion_test.py <interface>
-IFACE = sys.argv[1] if len(sys.argv) > 1 else "enx3c18a0256deb"
+def detect_interface():
+    """Auto-detect EtherCAT interface (first non-lo/eth0/docker interface)."""
+    skip = {"lo", "eth0", "docker0"}
+    try:
+        interfaces = os.listdir("/sys/class/net/")
+        for iface in interfaces:
+            if iface not in skip and not iface.startswith("docker") and not iface.startswith("veth"):
+                return iface
+    except OSError:
+        pass
+    return "robot_interface"
+
+
+# Interface: command line arg > auto-detect > default
+if len(sys.argv) > 1:
+    IFACE = sys.argv[1]
+else:
+    IFACE = detect_interface()
 
 COUNTS_PER_REV = 1320000  # measured: one full revolution = ~1320000 counts
 
