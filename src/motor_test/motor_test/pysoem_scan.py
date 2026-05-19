@@ -1,7 +1,8 @@
 import pysoem
 
 
-IFACE = "eth0"   # 之後改成你的 EtherCAT 網卡名稱
+IFACE = "enx3c18a0256deb"
+
 
 
 def main():
