@@ -1,8 +1,10 @@
 import time
+import sys
 import pysoem
 
 
-IFACE = "enx3c18a0256deb"  # Realtek USB Ethernet (via usbipd)
+# Default interface, can be overridden via command line: python3 pysoem_motion_test.py <interface>
+IFACE = sys.argv[1] if len(sys.argv) > 1 else "enx3c18a0256deb"
 
 COUNTS_PER_REV = 1320000  # measured: one full revolution = ~1320000 counts
 

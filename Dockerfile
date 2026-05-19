@@ -9,6 +9,7 @@ RUN apt-get update && \
   python3-pip ros-jazzy-rviz2 ros-jazzy-rqt-common-plugins ros-jazzy-xacro ros-jazzy-joint-state-publisher-gui ros-jazzy-ros2-control ros-jazzy-ros2-controllers \
   libserial-dev \
   curl build-essential less htop tree nano vim neovim \
+  iproute2 net-tools \
   && \
   rm -rf /var/cache/apk/* && \
   apt-get autoremove -y && \

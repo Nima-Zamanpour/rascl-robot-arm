@@ -20,6 +20,7 @@ setup(
     entry_points={
     'console_scripts': [
         'pysoem_scan = motor_test.pysoem_scan:main',
+        'clock_controller = motor_test.clock_node:main',
     ],
 },
     extras_require={
