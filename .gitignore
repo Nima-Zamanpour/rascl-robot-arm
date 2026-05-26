@@ -53,5 +53,3 @@ qtcreator-*
 CATKIN_IGNORE
 
 .devcontainer
-__pycache__/
-*.pyc
