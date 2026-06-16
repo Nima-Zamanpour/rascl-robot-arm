@@ -1,0 +1,9 @@
+<library path="rascl_hardware_interface">
+  <class name="rascl_hardware_interface/RASCLHardwareInterface"
+         type="rascl_hardware_interface::RASCLHardwareInterface"
+         base_class_type="hardware_interface::SystemInterface">
+    <description>
+      The RASCL EtherCAT hardware interface.
+    </description>
+  </class>
+</library>
