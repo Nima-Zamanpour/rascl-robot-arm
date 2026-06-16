@@ -14,6 +14,7 @@ install(
   meshes
   gripper
   urdf
+  rviz
   DESTINATION share/${PROJECT_NAME}
 )
 

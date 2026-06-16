@@ -228,7 +228,7 @@
   <ros2_control name="pacr_hardware_interface" type="system">
     <hardware>
       <plugin>rascl_hardware_interface/RASCLHardwareInterface</plugin>
-      <param name="use_fake_hardware">true</param><!-- minimal simulation, input equals output -->
+      <param name="use_fake_hardware">false</param><!-- set to false to connect to real hardware via SOEM -->
       <param name="adapter">enx00e04c4b7f50</param><!-- interface name of ethernet usb dongle, standard en0, can be obtained with terminal command 'ifconfig' -->
     </hardware>
 

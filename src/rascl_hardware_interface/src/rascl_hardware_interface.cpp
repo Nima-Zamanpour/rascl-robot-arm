@@ -10,13 +10,14 @@
 #include "hardware_interface/types/hardware_interface_type_values.hpp"
 #include "rclcpp/rclcpp.hpp"
 
-#include <soem/ethercat.h>
+#include <soem/soem.h>
 
 namespace rascl_hardware_interface
 {
 
 // SOEM buffer
 char IOmap[4096];
+ecx_contextt ecx_context;
 
 hardware_interface::CallbackReturn RASCLHardwareInterface::on_init(
   const hardware_interface::HardwareInfo & info)
@@ -60,14 +61,14 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_configure(
 {
   if (!use_fake_hardware_) {
     RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Initializing EtherCAT on %s", adapter_.c_str());
-    if (ec_init(adapter_.c_str()) > 0) {
-      if (ec_config_init(FALSE) > 0) {
-        RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "%d slaves found.", ec_slavecount);
-        ec_config_map(&IOmap);
-        ec_configdc();
+    if (ecx_init(&ecx_context, adapter_.c_str()) > 0) {
+      if (ecx_config_init(&ecx_context) > 0) {
+        RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "%d slaves found.", ecx_context.slavecount);
+        ecx_config_map_group(&ecx_context, &IOmap, 0);
+        ecx_configdc(&ecx_context);
         
         // Wait for all slaves to reach SAFE_OP state
-        ec_statecheck(0, EC_STATE_SAFE_OP, EC_TIMEOUTSTATE * 4);
+        ecx_statecheck(&ecx_context, 0, EC_STATE_SAFE_OP, EC_TIMEOUTSTATE * 4);
       } else {
         RCLCPP_ERROR(rclcpp::get_logger("RASCLHardwareInterface"), "No slaves found!");
         return hardware_interface::CallbackReturn::ERROR;
@@ -83,14 +84,14 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_configure(
 
 void RASCLHardwareInterface::write_controlword(uint16_t value)
 {
-  int wkc = ec_SDOwrite(1, 0x6040, 0, FALSE, sizeof(value), &value, EC_TIMEOUTRXM);
+  ecx_SDOwrite(&ecx_context, 1, 0x6040, 0, FALSE, sizeof(value), &value, EC_TIMEOUTRXM);
 }
 
 uint16_t RASCLHardwareInterface::read_statusword()
 {
   uint16_t value = 0;
   int os = sizeof(value);
-  ec_SDOread(1, 0x6041, 0, FALSE, &os, &value, EC_TIMEOUTRXM);
+  ecx_SDOread(&ecx_context, 1, 0x6041, 0, FALSE, &os, &value, EC_TIMEOUTRXM);
   return value;
 }
 
@@ -98,7 +99,7 @@ int32_t RASCLHardwareInterface::read_actual_position()
 {
   int32_t value = 0;
   int os = sizeof(value);
-  ec_SDOread(1, 0x6064, 0, FALSE, &os, &value, EC_TIMEOUTRXM);
+  ecx_SDOread(&ecx_context, 1, 0x6064, 0, FALSE, &os, &value, EC_TIMEOUTRXM);
   return value;
 }
 
@@ -107,15 +108,15 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_activate(
 {
   if (!use_fake_hardware_) {
     // Request OP state
-    ec_slave[0].state = EC_STATE_OPERATIONAL;
-    ec_send_processdata();
-    ec_receive_processdata(EC_TIMEOUTRET);
-    ec_writestate(0);
+    ecx_context.slavelist[0].state = EC_STATE_OPERATIONAL;
+    ecx_send_processdata(&ecx_context);
+    ecx_receive_processdata(&ecx_context, EC_TIMEOUTRET);
+    ecx_writestate(&ecx_context, 0);
 
     // Wait for OP state
-    ec_statecheck(0, EC_STATE_OPERATIONAL, EC_TIMEOUTSTATE);
+    ecx_statecheck(&ecx_context, 0, EC_STATE_OPERATIONAL, EC_TIMEOUTSTATE);
 
-    if (ec_slave[0].state != EC_STATE_OPERATIONAL) {
+    if (ecx_context.slavelist[0].state != EC_STATE_OPERATIONAL) {
       RCLCPP_ERROR(rclcpp::get_logger("RASCLHardwareInterface"), "Not all slaves reached OP state.");
       return hardware_interface::CallbackReturn::ERROR;
     }
@@ -124,7 +125,7 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_activate(
 
     // Set Profile Position Mode (mode 1)
     int8_t mode = 1;
-    ec_SDOwrite(1, 0x6060, 0, FALSE, sizeof(mode), &mode, EC_TIMEOUTRXM);
+    ecx_SDOwrite(&ecx_context, 1, 0x6060, 0, FALSE, sizeof(mode), &mode, EC_TIMEOUTRXM);
 
     // Fault reset
     write_controlword(0x0080);
@@ -175,7 +176,7 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_cleanup(
   const rclcpp_lifecycle::State & /*previous_state*/)
 {
   if (!use_fake_hardware_) {
-    ec_close();
+    ecx_close(&ecx_context);
   }
 
   return hardware_interface::CallbackReturn::SUCCESS;
@@ -185,8 +186,8 @@ hardware_interface::return_type RASCLHardwareInterface::read(
   const rclcpp::Time & /*time*/, const rclcpp::Duration & /*period*/)
 {
   if (!use_fake_hardware_) {
-    ec_send_processdata();
-    ec_receive_processdata(EC_TIMEOUTRET);
+    ecx_send_processdata(&ecx_context);
+    ecx_receive_processdata(&ecx_context, EC_TIMEOUTRET);
 
     // Read via SDO for simplicity in this implementation (normally PDO is used)
     int32_t raw_pos = read_actual_position();
@@ -205,7 +206,7 @@ hardware_interface::return_type RASCLHardwareInterface::write(
     int32_t target_counts = static_cast<int32_t>((hw_position_command_ / (2.0 * M_PI)) * counts_per_rev_);
     
     // Write target position (0x607A) via SDO
-    ec_SDOwrite(1, 0x607A, 0, FALSE, sizeof(target_counts), &target_counts, EC_TIMEOUTRXM);
+    ecx_SDOwrite(&ecx_context, 1, 0x607A, 0, FALSE, sizeof(target_counts), &target_counts, EC_TIMEOUTRXM);
 
     // Trigger new set-point
     write_controlword(0x001F);
