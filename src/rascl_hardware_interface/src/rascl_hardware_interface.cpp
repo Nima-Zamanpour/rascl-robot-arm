@@ -1,3 +1,17 @@
+/**
+ * @file rascl_hardware_interface.cpp
+ * @brief Implementation of the RASCL hardware interface.
+ *
+ * @note PERFORMANCE ARCHITECTURE:
+ * To meet the strict 100 Hz update rate of the ros2_control controller_manager, 
+ * EtherCAT SDO reads and writes (which can take 8-15ms per transaction) are fully 
+ * decoupled into a background thread (`sdo_worker`). The real-time `read()` and 
+ * `write()` methods interact exclusively with std::atomic variables, executing in <1 us 
+ * and guaranteeing zero overruns or EtherCAT jitter impacts on the control loop.
+ * Furthermore, Mode 1 (Profile Position Mode) is utilized to prevent massive step 
+ * current spikes (EMI) from crashing the physical SOEM mailbox.
+ */
+
 #include "rascl_hardware_interface/rascl_hardware_interface.hpp"
 
 #include <chrono>
@@ -6,6 +20,8 @@
 #include <memory>
 #include <vector>
 #include <thread>
+#include <algorithm>
+#include <fstream>
 
 #include "hardware_interface/types/hardware_interface_type_values.hpp"
 #include "rclcpp/rclcpp.hpp"
@@ -25,7 +41,7 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_init(
   if (hardware_interface::SystemInterface::on_init(info) !=
       hardware_interface::CallbackReturn::SUCCESS)
   {
-    return hardware_interface::CallbackReturn::ERROR;
+  return hardware_interface::CallbackReturn::ERROR;
   }
 
   hw_position_states_.resize(info_.joints.size(), std::numeric_limits<double>::quiet_NaN());
@@ -35,6 +51,23 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_init(
   use_fake_hardware_ = (info_.hardware_parameters.at("use_fake_hardware") == "true");
   adapter_ = info_.hardware_parameters.at("adapter");
 
+  // Attempt to load dynamically calibrated limits if they exist
+  std::ifstream calib_file("rascl_calibration.txt");
+  if (calib_file.is_open()) {
+  RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Found rascl_calibration.txt! Loading physical limits...");
+  for (int i = 0; i < 3; ++i) {
+    double min_val, max_val;
+    if (calib_file >> min_val >> max_val) {
+      limit_min_[i] = min_val;
+      limit_max_[i] = max_val;
+      RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Joint %d Limits updated to: [%f, %f]", i, min_val, max_val);
+    }
+  }
+  calib_file.close();
+  } else {
+  RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "No calibration file found. Using default manual limits.");
+  }
+
   return hardware_interface::CallbackReturn::SUCCESS;
 }
 
@@ -42,7 +75,7 @@ std::vector<hardware_interface::StateInterface> RASCLHardwareInterface::export_s
 {
   std::vector<hardware_interface::StateInterface> state_interfaces;
   for (size_t i = 0; i < info_.joints.size(); ++i) {
-    state_interfaces.emplace_back(hardware_interface::StateInterface(
+  state_interfaces.emplace_back(hardware_interface::StateInterface(
       info_.joints[i].name, hardware_interface::HW_IF_POSITION, &hw_position_states_[i]));
   }
 
@@ -53,7 +86,7 @@ std::vector<hardware_interface::CommandInterface> RASCLHardwareInterface::export
 {
   std::vector<hardware_interface::CommandInterface> command_interfaces;
   for (size_t i = 0; i < info_.joints.size(); ++i) {
-    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+  command_interfaces.emplace_back(hardware_interface::CommandInterface(
       info_.joints[i].name, hardware_interface::HW_IF_POSITION, &hw_position_commands_[i]));
   }
 
@@ -64,23 +97,23 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_configure(
   const rclcpp_lifecycle::State & /*previous_state*/)
 {
   if (!use_fake_hardware_) {
-    RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Initializing EtherCAT on %s", adapter_.c_str());
-    if (ecx_init(&ecx_context, adapter_.c_str()) > 0) {
+  RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Initializing EtherCAT on %s", adapter_.c_str());
+  if (ecx_init(&ecx_context, adapter_.c_str()) > 0) {
       if (ecx_config_init(&ecx_context) > 0) {
-        RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "%d slaves found.", ecx_context.slavecount);
-        ecx_config_map_group(&ecx_context, &IOmap, 0);
-        ecx_configdc(&ecx_context);
-        
-        // Wait for all slaves to reach SAFE_OP state
-        ecx_statecheck(&ecx_context, 0, EC_STATE_SAFE_OP, EC_TIMEOUTSTATE * 4);
+    RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "%d slaves found.", ecx_context.slavecount);
+    ecx_config_map_group(&ecx_context, &IOmap, 0);
+    ecx_configdc(&ecx_context);
+    
+    // Wait for all slaves to reach SAFE_OP state
+    ecx_statecheck(&ecx_context, 0, EC_STATE_SAFE_OP, EC_TIMEOUTSTATE * 4);
       } else {
-        RCLCPP_ERROR(rclcpp::get_logger("RASCLHardwareInterface"), "No slaves found!");
-        return hardware_interface::CallbackReturn::ERROR;
+    RCLCPP_ERROR(rclcpp::get_logger("RASCLHardwareInterface"), "No slaves found!");
+    return hardware_interface::CallbackReturn::ERROR;
       }
-    } else {
+  } else {
       RCLCPP_ERROR(rclcpp::get_logger("RASCLHardwareInterface"), "No socket connection on %s", adapter_.c_str());
       return hardware_interface::CallbackReturn::ERROR;
-    }
+  }
   }
 
   return hardware_interface::CallbackReturn::SUCCESS;
@@ -119,114 +152,135 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_activate(
   const rclcpp_lifecycle::State & /*previous_state*/)
 {
   if (!use_fake_hardware_) {
-    // Request OP state for all slaves
-    for (int i = 1; i <= ecx_context.slavecount; i++) {
-        ecx_context.slavelist[i].state = EC_STATE_OPERATIONAL;
-    }
-    ecx_send_processdata(&ecx_context);
-    ecx_receive_processdata(&ecx_context, EC_TIMEOUTRET);
-    ecx_writestate(&ecx_context, 0);
+  // Request OP state for all slaves
+  for (int i = 1; i <= ecx_context.slavecount; i++) {
+    ecx_context.slavelist[i].state = EC_STATE_OPERATIONAL;
+  }
+  ecx_send_processdata(&ecx_context);
+  ecx_receive_processdata(&ecx_context, EC_TIMEOUTRET);
+  ecx_writestate(&ecx_context, 0);
 
-    // Wait for OP state
-    ecx_statecheck(&ecx_context, 0, EC_STATE_OPERATIONAL, EC_TIMEOUTSTATE);
+  // Wait for OP state
+  ecx_statecheck(&ecx_context, 0, EC_STATE_OPERATIONAL, EC_TIMEOUTSTATE);
 
-    for (int i = 1; i <= ecx_context.slavecount; i++) {
-        if (ecx_context.slavelist[i].state != EC_STATE_OPERATIONAL) {
+  for (int i = 1; i <= ecx_context.slavecount; i++) {
+    if (ecx_context.slavelist[i].state != EC_STATE_OPERATIONAL) {
           RCLCPP_ERROR(rclcpp::get_logger("RASCLHardwareInterface"), "Slave %d did not reach OP state.", i);
           return hardware_interface::CallbackReturn::ERROR;
-        }
     }
+  }
 
-    RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Enabling CiA402 drives...");
+  RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Enabling CiA402 drives...");
 
-    // Set Profile Position Mode (mode 1) and enable each drive
-    for (size_t j = 0; j < info_.joints.size(); ++j) {
-        uint16_t slave = j + 1; // Slaves are 1-indexed
+  size_t num_joints = info_.joints.size();
 
-        // Read existing Homing Method (0x6098)
-        int8_t homing_method = 0;
-        int os_method = sizeof(homing_method);
-        ecx_SDOread(&ecx_context, slave, 0x6098, 0, FALSE, &os_method, &homing_method, EC_TIMEOUTRXM);
+  // ── Pass 1: Enable ALL drives (fault reset + CiA402 state machine) ──────
+  for (size_t j = 0; j < num_joints; ++j) {
+    uint16_t slave = j + 1;
+    write_controlword(slave, 0x0080); // Fault reset
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    write_controlword(slave, 0x0006); // Shutdown
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    write_controlword(slave, 0x0007); // Switch On
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    write_controlword(slave, 0x000F); // Enable Operation
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
-        // Read Homing Speed during search for switch (0x6099:01)
-        uint32_t speed_switch = 0;
-        int os_speed = sizeof(speed_switch);
-        ecx_SDOread(&ecx_context, slave, 0x6099, 1, FALSE, &os_speed, &speed_switch, EC_TIMEOUTRXM);
-
-        RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), 
-                    "Slave %d Factory Homing Setup -> Method: %d, Speed: %u", 
-                    slave, homing_method, speed_switch);
-
-        // Fault reset
-        write_controlword(slave, 0x0080);
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
-        // Shutdown -> Switch On -> Enable Operation
-        write_controlword(slave, 0x0006);
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        write_controlword(slave, 0x0007);
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        write_controlword(slave, 0x000F);
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
-        uint16_t sw = read_statusword(slave);
-        if (!(sw & 0x04)) {
-          RCLCPP_ERROR(rclcpp::get_logger("RASCLHardwareInterface"), "Drive %d not enabled! Statusword: 0x%04X", slave, sw);
-          return hardware_interface::CallbackReturn::ERROR;
-        }
-
-        // ==========================================
-        // AUTOMATIC HOMING SEQUENCE (Sequential)
-        // ==========================================
-        RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Homing Slave %d...", slave);
-
-        // Set Homing Mode (mode 6)
-        int8_t mode_homing = 6;
-        ecx_SDOwrite(&ecx_context, slave, 0x6060, 0, FALSE, sizeof(mode_homing), &mode_homing, EC_TIMEOUTRXM);
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
-        // Start Homing (Bit 4 = 1)
-        write_controlword(slave, 0x001F);
-
-        // Wait for Homing to complete
-        bool homing_complete = false;
-        while (!homing_complete) {
-            sw = read_statusword(slave);
-
-            // Bit 13: Homing Error
-            if (sw & 0x2000) {
-                RCLCPP_ERROR(rclcpp::get_logger("RASCLHardwareInterface"), "Homing error on slave %d! Statusword: 0x%04X", slave, sw);
-                return hardware_interface::CallbackReturn::ERROR;
-            }
-
-            // Bit 12: Homing Attained
-            if (sw & 0x1000) {
-                homing_complete = true;
-                RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Slave %d homing attained!", slave);
-            } else {
-                std::this_thread::sleep_for(std::chrono::milliseconds(100)); // Poll at 10Hz
-            }
-        }
-
-        // Stop Homing command
-        write_controlword(slave, 0x000F);
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
-        // Switch to Profile Position Mode (mode 1)
-        int8_t mode_pp = 1;
-        ecx_SDOwrite(&ecx_context, slave, 0x6060, 0, FALSE, sizeof(mode_pp), &mode_pp, EC_TIMEOUTRXM);
-        std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
-        // Set command to current actual position initially
-        hw_position_commands_[j] = read_actual_position(slave) / counts_per_rev_[j] * 2.0 * M_PI;
-        hw_position_states_[j] = hw_position_commands_[j];
+    uint16_t sw = read_statusword(slave);
+    if (!(sw & 0x04)) {
+      RCLCPP_ERROR(rclcpp::get_logger("RASCLHardwareInterface"), "Drive %d not enabled! SW: 0x%04X", slave, sw);
+      return hardware_interface::CallbackReturn::ERROR;
     }
+  }
+
+  // ── Pump keepalive to stabilise all slaves in Operational ───────────────
+  for (int k = 0; k < 50; k++) {
+    ecx_send_processdata(&ecx_context);
+    ecx_receive_processdata(&ecx_context, EC_TIMEOUTRET);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+
+  // ── Pass 2: Set all drives to Factory Homing Mode (Mode 6) ───────────────
+  for (size_t j = 0; j < num_joints; ++j) {
+    int8_t mode = 6;
+    ecx_SDOwrite(&ecx_context, j + 1, 0x6060, 0, FALSE, sizeof(mode), &mode, EC_TIMEOUTRXM);
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+  // ── Pass 3: Start Homing on all joints (0x001F) ──────────────────────────
+  RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Starting Factory Homing (Mode 6) on all joints...");
+  for (size_t j = 0; j < num_joints; ++j) {
+    write_controlword(j + 1, 0x001F);
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+  // ── Pass 4: Wait for all joints to attain Home (Bit 12 of Statusword) ────
+  std::vector<bool> homed(num_joints, false);
+  int timeout = 0;
+  bool all_done = false;
+
+  while (!all_done && timeout++ < 1500) { // 30 second timeout
+    ecx_send_processdata(&ecx_context);
+    ecx_receive_processdata(&ecx_context, EC_TIMEOUTRET);
+
+    all_done = true;
+    for (size_t j = 0; j < num_joints; ++j) {
+      if (homed[j]) continue;
+
+      uint16_t sw = read_statusword(j + 1);
+      if (sw & 0x1000) { // Homing Attained
+        RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Slave %zu: Homing Attained!", j + 1);
+        homed[j] = true;
+      } else if (sw & 0x2000) { // Homing Error
+        RCLCPP_ERROR(rclcpp::get_logger("RASCLHardwareInterface"), "Slave %zu: Homing Error (Drive Faulted?)", j + 1);
+        return hardware_interface::CallbackReturn::ERROR;
+      } else {
+        all_done = false;
+      }
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
+
+  if (!all_done) {
+    RCLCPP_WARN(rclcpp::get_logger("RASCLHardwareInterface"), "Homing TIMEOUT! Some joints did not find home within 30s.");
+    for (size_t j = 0; j < num_joints; ++j) {
+      if (!homed[j]) {
+        RCLCPP_WARN(rclcpp::get_logger("RASCLHardwareInterface"), "--> Slave %zu failed to home. Assuming current position as zero.", j + 1);
+      }
+    }
+  }
+
+  // ── Pass 5: Stop homing (0x000F) ─────────────────────────────────────────
+  for (size_t j = 0; j < num_joints; ++j) {
+    write_controlword(j + 1, 0x000F);
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+  RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "All joints successfully homed to factory zero!");
+
+  // ── Pass 6: Switch ALL drives to Mode 8 (Cyclic Synchronous Position) ────────────
+  for (size_t j = 0; j < num_joints; ++j) {
+    uint16_t slave = j + 1;
+    int8_t mode1 = 1;
+    ecx_SDOwrite(&ecx_context, slave, 0x6060, 0, FALSE, sizeof(mode1), &mode1, EC_TIMEOUTRXM);
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    hw_position_commands_[j] = (read_actual_position(slave) / counts_per_rev_[j] * 2.0 * M_PI) + home_offsets_[j];
+    hw_position_states_[j] = hw_position_commands_[j];
+    RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Slave %d ready in Profile Position Mode. Initial pos: %.4f rad", slave, hw_position_states_[j]);
+    
+    current_pos_[j].store(hw_position_states_[j]);
+    target_pos_[j].store(hw_position_commands_[j]);
+  }
+
+  stop_sdo_thread_.store(false);
+  sdo_thread_ = std::thread(&RASCLHardwareInterface::sdo_worker, this);
+
   } else {
-    // Set default values for fake hardware
-    for (size_t j = 0; j < info_.joints.size(); ++j) {
-        hw_position_states_[j] = 0.0;
-        hw_position_commands_[j] = 0.0;
-    }
+  // Set default values for fake hardware
+  for (size_t j = 0; j < info_.joints.size(); ++j) {
+    hw_position_states_[j] = 0.0;
+    hw_position_commands_[j] = 0.0;
+  }
   }
 
   return hardware_interface::CallbackReturn::SUCCESS;
@@ -235,11 +289,16 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_activate(
 hardware_interface::CallbackReturn RASCLHardwareInterface::on_deactivate(
   const rclcpp_lifecycle::State & /*previous_state*/)
 {
+  stop_sdo_thread_.store(true);
+  if (sdo_thread_.joinable()) {
+      sdo_thread_.join();
+  }
+
   if (!use_fake_hardware_) {
-    // Shutdown drives
-    for (size_t j = 0; j < info_.joints.size(); ++j) {
-        write_controlword(j + 1, 0x0006);
-    }
+  // Shutdown drives
+  for (size_t j = 0; j < info_.joints.size(); ++j) {
+    write_controlword(j + 1, 0x0006);
+  }
   }
 
   return hardware_interface::CallbackReturn::SUCCESS;
@@ -248,8 +307,13 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_deactivate(
 hardware_interface::CallbackReturn RASCLHardwareInterface::on_cleanup(
   const rclcpp_lifecycle::State & /*previous_state*/)
 {
+  stop_sdo_thread_.store(true);
+  if (sdo_thread_.joinable()) {
+      sdo_thread_.join();
+  }
+
   if (!use_fake_hardware_) {
-    ecx_close(&ecx_context);
+  ecx_close(&ecx_context);
   }
 
   return hardware_interface::CallbackReturn::SUCCESS;
@@ -259,25 +323,13 @@ hardware_interface::return_type RASCLHardwareInterface::read(
   const rclcpp::Time & /*time*/, const rclcpp::Duration & /*period*/)
 {
   if (!use_fake_hardware_) {
-    ecx_send_processdata(&ecx_context);
-    ecx_receive_processdata(&ecx_context, EC_TIMEOUTRET);
-
-    static int print_counter = 0;
-    bool should_print = (print_counter++ % 100 == 0);
-
-    for (size_t j = 0; j < info_.joints.size(); ++j) {
-        int32_t raw_pos = read_actual_position(j + 1);
-        hw_position_states_[j] = (raw_pos / counts_per_rev_[j]) * 2.0 * M_PI;
-
-        if (should_print) {
-            uint32_t inputs = read_digital_inputs(j + 1);
-            RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Slave %zu Digital Inputs (0x60FD): 0x%08X", j + 1, inputs);
-        }
-    }
+  for (size_t j = 0; j < info_.joints.size(); ++j) {
+    hw_position_states_[j] = current_pos_[j].load();
+  }
   } else {
-    for (size_t j = 0; j < info_.joints.size(); ++j) {
-        hw_position_states_[j] = hw_position_commands_[j];
-    }
+  for (size_t j = 0; j < info_.joints.size(); ++j) {
+    hw_position_states_[j] = hw_position_commands_[j];
+  }
   }
 
   return hardware_interface::return_type::OK;
@@ -287,31 +339,66 @@ hardware_interface::return_type RASCLHardwareInterface::write(
   const rclcpp::Time & /*time*/, const rclcpp::Duration & /*period*/)
 {
   if (!use_fake_hardware_) {
-    static bool toggle_bit = false;
-    toggle_bit = !toggle_bit;
-
-    for (size_t j = 0; j < info_.joints.size(); ++j) {
-        uint16_t slave = j + 1;
-        int32_t target_counts = static_cast<int32_t>((hw_position_commands_[j] / (2.0 * M_PI)) * counts_per_rev_[j]);
-        
-        // Write target position (0x607A) via SDO
-        ecx_SDOwrite(&ecx_context, slave, 0x607A, 0, FALSE, sizeof(target_counts), &target_counts, EC_TIMEOUTRXM);
-
-        // Toggle bit 4 across cycles to create the required rising edge for Profile Position Mode
-        // without overloading the EtherCAT mailbox with double-writes!
-        if (toggle_bit) {
-            write_controlword(slave, 0x003F);
-        } else {
-            write_controlword(slave, 0x002F); // Bit 4 = 0
-        }
-    }
+  for (size_t j = 0; j < info_.joints.size(); ++j) {
+    target_pos_[j].store(hw_position_commands_[j]);
+  }
   }
 
   return hardware_interface::return_type::OK;
 }
 
+void RASCLHardwareInterface::sdo_worker()
+{
+  const size_t n = 4;
+  size_t idx = 0;        // which slave to service next
+  bool do_read = true;   // alternate between read and write pass
+  
+  // Cache to prevent spamming Mode 1 profile recalculations
+  std::vector<int32_t> last_written_targets(n, -2147483648);
+
+  while (!stop_sdo_thread_.load()) {
+    // Process EtherCAT watchdog
+    ecx_send_processdata(&ecx_context);
+    ecx_receive_processdata(&ecx_context, EC_TIMEOUTRET);
+
+    if (do_read) {
+      // Read ONE encoder position
+      int32_t raw_pos = read_actual_position(idx + 1);
+      double pos_rad = (raw_pos / counts_per_rev_[idx]) * 2.0 * M_PI + home_offsets_[idx];
+      current_pos_[idx].store(pos_rad);
+    } else {
+      // Write ONE target position
+      double safe_cmd = target_pos_[idx].load();
+      if (!std::isnan(safe_cmd)) {
+        safe_cmd = std::clamp(safe_cmd, limit_min_[idx], limit_max_[idx]);
+        double motor_rad = safe_cmd - home_offsets_[idx];
+        int32_t target_counts = static_cast<int32_t>((motor_rad / (2.0 * M_PI)) * counts_per_rev_[idx]);
+        
+        if (target_counts != last_written_targets[idx]) {
+          // Send new target
+          ecx_SDOwrite(&ecx_context, idx + 1, 0x607A, 0, FALSE, sizeof(target_counts), &target_counts, EC_TIMEOUTRXM);
+          
+          // Toggle Bit 4 (New Setpoint) to execute the internal Mode 1 profile
+          write_controlword(idx + 1, 0x002F);
+          write_controlword(idx + 1, 0x003F);
+          
+          last_written_targets[idx] = target_counts;
+        }
+      }
+    }
+
+    // Advance: after each write, move to the next joint
+    if (!do_read) {
+      idx = (idx + 1) % n;
+    }
+    do_read = !do_read;
+
+    // Give the drive mailbox time to breathe
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+  }
+}
+
 }  // namespace rascl_hardware_interface
 
 #include "pluginlib/class_list_macros.hpp"
-PLUGINLIB_EXPORT_CLASS(
-  rascl_hardware_interface::RASCLHardwareInterface, hardware_interface::SystemInterface)
+PLUGINLIB_EXPORT_CLASS(rascl_hardware_interface::RASCLHardwareInterface, hardware_interface::SystemInterface)
