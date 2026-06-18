@@ -28,8 +28,8 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_init(
     return hardware_interface::CallbackReturn::ERROR;
   }
 
-  hw_position_state_ = std::numeric_limits<double>::quiet_NaN();
-  hw_position_command_ = std::numeric_limits<double>::quiet_NaN();
+  hw_position_states_.resize(info_.joints.size(), std::numeric_limits<double>::quiet_NaN());
+  hw_position_commands_.resize(info_.joints.size(), std::numeric_limits<double>::quiet_NaN());
 
   // Parse parameters from URDF
   use_fake_hardware_ = (info_.hardware_parameters.at("use_fake_hardware") == "true");
@@ -41,8 +41,10 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_init(
 std::vector<hardware_interface::StateInterface> RASCLHardwareInterface::export_state_interfaces()
 {
   std::vector<hardware_interface::StateInterface> state_interfaces;
-  state_interfaces.emplace_back(hardware_interface::StateInterface(
-    info_.joints[0].name, hardware_interface::HW_IF_POSITION, &hw_position_state_));
+  for (size_t i = 0; i < info_.joints.size(); ++i) {
+    state_interfaces.emplace_back(hardware_interface::StateInterface(
+      info_.joints[i].name, hardware_interface::HW_IF_POSITION, &hw_position_states_[i]));
+  }
 
   return state_interfaces;
 }
@@ -50,8 +52,10 @@ std::vector<hardware_interface::StateInterface> RASCLHardwareInterface::export_s
 std::vector<hardware_interface::CommandInterface> RASCLHardwareInterface::export_command_interfaces()
 {
   std::vector<hardware_interface::CommandInterface> command_interfaces;
-  command_interfaces.emplace_back(hardware_interface::CommandInterface(
-    info_.joints[0].name, hardware_interface::HW_IF_POSITION, &hw_position_command_));
+  for (size_t i = 0; i < info_.joints.size(); ++i) {
+    command_interfaces.emplace_back(hardware_interface::CommandInterface(
+      info_.joints[i].name, hardware_interface::HW_IF_POSITION, &hw_position_commands_[i]));
+  }
 
   return command_interfaces;
 }
@@ -82,24 +86,24 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_configure(
   return hardware_interface::CallbackReturn::SUCCESS;
 }
 
-void RASCLHardwareInterface::write_controlword(uint16_t value)
+void RASCLHardwareInterface::write_controlword(uint16_t slave, uint16_t value)
 {
-  ecx_SDOwrite(&ecx_context, 1, 0x6040, 0, FALSE, sizeof(value), &value, EC_TIMEOUTRXM);
+  ecx_SDOwrite(&ecx_context, slave, 0x6040, 0, FALSE, sizeof(value), &value, EC_TIMEOUTRXM);
 }
 
-uint16_t RASCLHardwareInterface::read_statusword()
+uint16_t RASCLHardwareInterface::read_statusword(uint16_t slave)
 {
   uint16_t value = 0;
   int os = sizeof(value);
-  ecx_SDOread(&ecx_context, 1, 0x6041, 0, FALSE, &os, &value, EC_TIMEOUTRXM);
+  ecx_SDOread(&ecx_context, slave, 0x6041, 0, FALSE, &os, &value, EC_TIMEOUTRXM);
   return value;
 }
 
-int32_t RASCLHardwareInterface::read_actual_position()
+int32_t RASCLHardwareInterface::read_actual_position(uint16_t slave)
 {
   int32_t value = 0;
   int os = sizeof(value);
-  ecx_SDOread(&ecx_context, 1, 0x6064, 0, FALSE, &os, &value, EC_TIMEOUTRXM);
+  ecx_SDOread(&ecx_context, slave, 0x6064, 0, FALSE, &os, &value, EC_TIMEOUTRXM);
   return value;
 }
 
@@ -107,8 +111,10 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_activate(
   const rclcpp_lifecycle::State & /*previous_state*/)
 {
   if (!use_fake_hardware_) {
-    // Request OP state
-    ecx_context.slavelist[0].state = EC_STATE_OPERATIONAL;
+    // Request OP state for all slaves
+    for (int i = 1; i <= ecx_context.slavecount; i++) {
+        ecx_context.slavelist[i].state = EC_STATE_OPERATIONAL;
+    }
     ecx_send_processdata(&ecx_context);
     ecx_receive_processdata(&ecx_context, EC_TIMEOUTRET);
     ecx_writestate(&ecx_context, 0);
@@ -116,46 +122,54 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_activate(
     // Wait for OP state
     ecx_statecheck(&ecx_context, 0, EC_STATE_OPERATIONAL, EC_TIMEOUTSTATE);
 
-    if (ecx_context.slavelist[0].state != EC_STATE_OPERATIONAL) {
-      RCLCPP_ERROR(rclcpp::get_logger("RASCLHardwareInterface"), "Not all slaves reached OP state.");
-      return hardware_interface::CallbackReturn::ERROR;
+    for (int i = 1; i <= ecx_context.slavecount; i++) {
+        if (ecx_context.slavelist[i].state != EC_STATE_OPERATIONAL) {
+          RCLCPP_ERROR(rclcpp::get_logger("RASCLHardwareInterface"), "Slave %d did not reach OP state.", i);
+          return hardware_interface::CallbackReturn::ERROR;
+        }
     }
 
-    RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Enabling CiA402 drive...");
+    RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Enabling CiA402 drives...");
 
-    // Set Profile Position Mode (mode 1)
-    int8_t mode = 1;
-    ecx_SDOwrite(&ecx_context, 1, 0x6060, 0, FALSE, sizeof(mode), &mode, EC_TIMEOUTRXM);
+    // Set Profile Position Mode (mode 1) and enable each drive
+    for (size_t j = 0; j < info_.joints.size(); ++j) {
+        uint16_t slave = j + 1; // Slaves are 1-indexed
 
-    // Fault reset
-    write_controlword(0x0080);
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        int8_t mode = 1;
+        ecx_SDOwrite(&ecx_context, slave, 0x6060, 0, FALSE, sizeof(mode), &mode, EC_TIMEOUTRXM);
 
-    // Shutdown
-    write_controlword(0x0006);
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        // Fault reset
+        write_controlword(slave, 0x0080);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
-    // Switch on
-    write_controlword(0x0007);
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        // Shutdown
+        write_controlword(slave, 0x0006);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
-    // Enable operation
-    write_controlword(0x000F);
-    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+        // Switch on
+        write_controlword(slave, 0x0007);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
-    uint16_t sw = read_statusword();
-    if (!(sw & 0x04)) {
-      RCLCPP_ERROR(rclcpp::get_logger("RASCLHardwareInterface"), "Drive not enabled! Statusword: 0x%04X", sw);
-      return hardware_interface::CallbackReturn::ERROR;
+        // Enable operation
+        write_controlword(slave, 0x000F);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+        uint16_t sw = read_statusword(slave);
+        if (!(sw & 0x04)) {
+          RCLCPP_ERROR(rclcpp::get_logger("RASCLHardwareInterface"), "Drive %d not enabled! Statusword: 0x%04X", slave, sw);
+          return hardware_interface::CallbackReturn::ERROR;
+        }
+
+        // Set command to current actual position initially
+        hw_position_commands_[j] = read_actual_position(slave) / counts_per_rev_[j] * 2.0 * M_PI;
+        hw_position_states_[j] = hw_position_commands_[j];
     }
-
-    // Set command to current actual position initially
-    hw_position_command_ = read_actual_position() / counts_per_rev_ * 2.0 * M_PI;
-    hw_position_state_ = hw_position_command_;
   } else {
     // Set default values for fake hardware
-    hw_position_state_ = 0.0;
-    hw_position_command_ = 0.0;
+    for (size_t j = 0; j < info_.joints.size(); ++j) {
+        hw_position_states_[j] = 0.0;
+        hw_position_commands_[j] = 0.0;
+    }
   }
 
   return hardware_interface::CallbackReturn::SUCCESS;
@@ -165,8 +179,10 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_deactivate(
   const rclcpp_lifecycle::State & /*previous_state*/)
 {
   if (!use_fake_hardware_) {
-    // Shutdown drive
-    write_controlword(0x0006);
+    // Shutdown drives
+    for (size_t j = 0; j < info_.joints.size(); ++j) {
+        write_controlword(j + 1, 0x0006);
+    }
   }
 
   return hardware_interface::CallbackReturn::SUCCESS;
@@ -189,11 +205,14 @@ hardware_interface::return_type RASCLHardwareInterface::read(
     ecx_send_processdata(&ecx_context);
     ecx_receive_processdata(&ecx_context, EC_TIMEOUTRET);
 
-    // Read via SDO for simplicity in this implementation (normally PDO is used)
-    int32_t raw_pos = read_actual_position();
-    hw_position_state_ = (raw_pos / counts_per_rev_) * 2.0 * M_PI;
+    for (size_t j = 0; j < info_.joints.size(); ++j) {
+        int32_t raw_pos = read_actual_position(j + 1);
+        hw_position_states_[j] = (raw_pos / counts_per_rev_[j]) * 2.0 * M_PI;
+    }
   } else {
-    hw_position_state_ = hw_position_command_;
+    for (size_t j = 0; j < info_.joints.size(); ++j) {
+        hw_position_states_[j] = hw_position_commands_[j];
+    }
   }
 
   return hardware_interface::return_type::OK;
@@ -203,16 +222,24 @@ hardware_interface::return_type RASCLHardwareInterface::write(
   const rclcpp::Time & /*time*/, const rclcpp::Duration & /*period*/)
 {
   if (!use_fake_hardware_) {
-    int32_t target_counts = static_cast<int32_t>((hw_position_command_ / (2.0 * M_PI)) * counts_per_rev_);
-    
-    // Write target position (0x607A) via SDO
-    ecx_SDOwrite(&ecx_context, 1, 0x607A, 0, FALSE, sizeof(target_counts), &target_counts, EC_TIMEOUTRXM);
+    static bool toggle_bit = false;
+    toggle_bit = !toggle_bit;
 
-    // Trigger new set-point
-    write_controlword(0x001F);
-    
-    // Reset bit 4 (assume small enough loop time we don't block here, or ideally use PDO)
-    write_controlword(0x000F);
+    for (size_t j = 0; j < info_.joints.size(); ++j) {
+        uint16_t slave = j + 1;
+        int32_t target_counts = static_cast<int32_t>((hw_position_commands_[j] / (2.0 * M_PI)) * counts_per_rev_[j]);
+        
+        // Write target position (0x607A) via SDO
+        ecx_SDOwrite(&ecx_context, slave, 0x607A, 0, FALSE, sizeof(target_counts), &target_counts, EC_TIMEOUTRXM);
+
+        // Toggle bit 4 across cycles to create the required rising edge for Profile Position Mode
+        // without overloading the EtherCAT mailbox with double-writes!
+        if (toggle_bit) {
+            write_controlword(slave, 0x003F);
+        } else {
+            write_controlword(slave, 0x002F); // Bit 4 = 0
+        }
+    }
   }
 
   return hardware_interface::return_type::OK;

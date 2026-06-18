@@ -52,16 +52,16 @@ private:
   std::string adapter_;
 
   // State buffers
-  double hw_position_state_;
-  double hw_position_command_;
+  std::vector<double> hw_position_states_;
+  std::vector<double> hw_position_commands_;
 
-  // Constants
-  const double counts_per_rev_ = 1320000.0;
+  // Constants for encoder scaling (Faulhaber 3216 BX4 + 196:1 gear, and 2232 BX4 + 323:1 gear)
+  std::vector<double> counts_per_rev_ = {3211264.0, 3211264.0, 3211264.0, 3876.0};
 
   // EtherCAT helper functions
-  void write_controlword(uint16_t value);
-  uint16_t read_statusword();
-  int32_t read_actual_position();
+  void write_controlword(uint16_t slave, uint16_t value);
+  uint16_t read_statusword(uint16_t slave);
+  int32_t read_actual_position(uint16_t slave);
 };
 
 }  // namespace rascl_hardware_interface

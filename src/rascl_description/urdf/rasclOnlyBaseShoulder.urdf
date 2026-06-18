@@ -45,7 +45,7 @@
     <child link="upperarm" />
     <origin xyz="-0.01 -0.006 0.066" rpy="-1.570796327 0 0" />
     <axis xyz="0 0 1" />
-    <limit lower="-1.570796327" upper="0.1" effort="100" velocity="100" />
+    <limit lower="-1.570796327" upper="1.570796327" effort="100" velocity="100" />
   </joint>
 
   <link name="upperarm">
@@ -229,11 +229,38 @@
     <hardware>
       <plugin>rascl_hardware_interface/RASCLHardwareInterface</plugin>
       <param name="use_fake_hardware">false</param><!-- set to false to connect to real hardware via SOEM -->
-      <param name="adapter">enx00e04c4b7f50</param><!-- interface name of ethernet usb dongle, standard en0, can be obtained with terminal command 'ifconfig' -->
+      <param name="adapter">enp2s0</param><!-- interface name of ethernet usb dongle, standard en0, can be obtained with terminal command 'ifconfig' -->
     </hardware>
 
     <joint name="shoulder_joint">
-      <command_interface name="position"><!-- interface for position control -->
+      <command_interface name="position">
+        <param name="min">-1.570796327</param>
+        <param name="max">1.570796327</param>
+        <param name="initial_value">0.0</param>
+      </command_interface>
+      <state_interface name="position" />
+    </joint>
+
+    <joint name="upperarm_joint">
+      <command_interface name="position">
+        <param name="min">-1.570796327</param>
+        <param name="max">1.570796327</param>
+        <param name="initial_value">0.0</param>
+      </command_interface>
+      <state_interface name="position" />
+    </joint>
+
+    <joint name="lowerarm_joint">
+      <command_interface name="position">
+        <param name="min">0</param>
+        <param name="max">1.570796327</param>
+        <param name="initial_value">0.0</param>
+      </command_interface>
+      <state_interface name="position" />
+    </joint>
+
+    <joint name="gripper_shaft_joint">
+      <command_interface name="position">
         <param name="min">-1.570796327</param>
         <param name="max">1.570796327</param>
         <param name="initial_value">0.0</param>

@@ -12,7 +12,17 @@ rascl_arm_controller:
   ros__parameters:
     joints:
       - shoulder_joint
+      - upperarm_joint
+      - lowerarm_joint
+      - gripper_shaft_joint
     command_interfaces:
       - position
     state_interfaces:
       - position
+    constraints:
+      goal_time: 0.5
+      stopped_velocity_tolerance: 0.05
+      shoulder_joint: { goal: 0.1 }
+      upperarm_joint: { goal: 0.1 }
+      lowerarm_joint: { goal: 0.1 }
+      gripper_shaft_joint: { goal: 0.1 }
