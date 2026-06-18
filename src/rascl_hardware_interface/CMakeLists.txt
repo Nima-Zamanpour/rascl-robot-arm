@@ -33,12 +33,15 @@ ament_target_dependencies(rascl_hardware_interface
 
 target_link_libraries(rascl_hardware_interface soem)
 
-pluginlib_export_plugin_description_file(hardware_interface rascl_hardware_interface.xml)
+add_executable(rascl_calibrate_limits src/rascl_calibrate_limits.cpp)
+target_link_libraries(rascl_calibrate_limits soem)
 
 install(
-  TARGETS rascl_hardware_interface
-  DESTINATION lib
+  TARGETS rascl_hardware_interface rascl_calibrate_limits
+  DESTINATION lib/${PROJECT_NAME}
 )
+
+pluginlib_export_plugin_description_file(hardware_interface rascl_hardware_interface.xml)
 
 install(
   DIRECTORY include/
