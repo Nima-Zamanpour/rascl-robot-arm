@@ -28,7 +28,7 @@
     <child link="shoulder" />
     <origin xyz="0 0 0.057441" rpy="0 0 0" />
     <axis xyz="0 0 1" />
-    <limit lower="-1.570796327" upper="1.570796327" effort="100" velocity="100" />
+    <limit lower="-3.12024" upper="1.4758" effort="100" velocity="100" />
   </joint>
 
   <link name="shoulder">
@@ -45,7 +45,7 @@
     <child link="upperarm" />
     <origin xyz="-0.01 -0.006 0.066" rpy="-1.570796327 0 0" />
     <axis xyz="0 0 1" />
-    <limit lower="-1.570796327" upper="1.570796327" effort="100" velocity="100" />
+    <limit lower="-1.4" upper="1.08172" effort="100" velocity="100" />
   </joint>
 
   <link name="upperarm">
@@ -68,7 +68,7 @@
     <child link="lowerarm" />
     <origin xyz="0.17 0.08 0.0" rpy="0 0 0" />
     <axis xyz="0 0 1" />
-    <limit lower="0" upper="1.570796327" effort="100" velocity="100" />
+    <limit lower="-0.903" upper="1.57" effort="100" velocity="100" />
   </joint>
 
   <link name="lowerarm">
@@ -107,12 +107,12 @@
     </collision>
   </link>
 
-  <joint name="gripper_shaft_joint" type="revolute">
+  <joint name="gripper_shaft_joint" type="continuous">
     <parent link="gripper_base" />
     <child link="gripper_shaft" />
     <origin xyz="-0.00 0.045 0.025" rpy="0 0 0" />
     <axis xyz="0 1 0" />
-    <limit lower="-1.570796327" upper="1.570796327" effort="100" velocity="100" />
+    <limit effort="100" velocity="100" />
   </joint>
 
   <link name="gripper_shaft">
@@ -234,8 +234,8 @@
 
     <joint name="shoulder_joint">
       <command_interface name="position">
-        <param name="min">-1.570796327</param>
-        <param name="max">1.570796327</param>
+        <param name="min">-3.12024</param>
+        <param name="max">1.4758</param>
         <param name="initial_value">0.0</param>
       </command_interface>
       <state_interface name="position" />
@@ -243,8 +243,8 @@
 
     <joint name="upperarm_joint">
       <command_interface name="position">
-        <param name="min">-1.570796327</param>
-        <param name="max">1.570796327</param>
+        <param name="min">-1.4</param>
+        <param name="max">1.08172</param>
         <param name="initial_value">0.0</param>
       </command_interface>
       <state_interface name="position" />
@@ -252,8 +252,8 @@
 
     <joint name="lowerarm_joint">
       <command_interface name="position">
-        <param name="min">0</param>
-        <param name="max">1.570796327</param>
+        <param name="min">-0.903</param>
+        <param name="max">1.57</param>
         <param name="initial_value">0.0</param>
       </command_interface>
       <state_interface name="position" />
@@ -261,8 +261,6 @@
 
     <joint name="gripper_shaft_joint">
       <command_interface name="position">
-        <param name="min">-1.570796327</param>
-        <param name="max">1.570796327</param>
         <param name="initial_value">0.0</param>
       </command_interface>
       <state_interface name="position" />

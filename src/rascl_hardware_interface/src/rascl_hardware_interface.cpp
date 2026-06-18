@@ -99,6 +99,14 @@ uint16_t RASCLHardwareInterface::read_statusword(uint16_t slave)
   return value;
 }
 
+uint32_t RASCLHardwareInterface::read_digital_inputs(uint16_t slave)
+{
+  uint32_t value = 0;
+  int os = sizeof(value);
+  ecx_SDOread(&ecx_context, slave, 0x60FD, 0, FALSE, &os, &value, EC_TIMEOUTRXM);
+  return value;
+}
+
 int32_t RASCLHardwareInterface::read_actual_position(uint16_t slave)
 {
   int32_t value = 0;
@@ -135,22 +143,29 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_activate(
     for (size_t j = 0; j < info_.joints.size(); ++j) {
         uint16_t slave = j + 1; // Slaves are 1-indexed
 
-        int8_t mode = 1;
-        ecx_SDOwrite(&ecx_context, slave, 0x6060, 0, FALSE, sizeof(mode), &mode, EC_TIMEOUTRXM);
+        // Read existing Homing Method (0x6098)
+        int8_t homing_method = 0;
+        int os_method = sizeof(homing_method);
+        ecx_SDOread(&ecx_context, slave, 0x6098, 0, FALSE, &os_method, &homing_method, EC_TIMEOUTRXM);
+
+        // Read Homing Speed during search for switch (0x6099:01)
+        uint32_t speed_switch = 0;
+        int os_speed = sizeof(speed_switch);
+        ecx_SDOread(&ecx_context, slave, 0x6099, 1, FALSE, &os_speed, &speed_switch, EC_TIMEOUTRXM);
+
+        RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), 
+                    "Slave %d Factory Homing Setup -> Method: %d, Speed: %u", 
+                    slave, homing_method, speed_switch);
 
         // Fault reset
         write_controlword(slave, 0x0080);
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
-        // Shutdown
+        // Shutdown -> Switch On -> Enable Operation
         write_controlword(slave, 0x0006);
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
-        // Switch on
         write_controlword(slave, 0x0007);
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
-        // Enable operation
         write_controlword(slave, 0x000F);
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
@@ -159,6 +174,48 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_activate(
           RCLCPP_ERROR(rclcpp::get_logger("RASCLHardwareInterface"), "Drive %d not enabled! Statusword: 0x%04X", slave, sw);
           return hardware_interface::CallbackReturn::ERROR;
         }
+
+        // ==========================================
+        // AUTOMATIC HOMING SEQUENCE (Sequential)
+        // ==========================================
+        RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Homing Slave %d...", slave);
+
+        // Set Homing Mode (mode 6)
+        int8_t mode_homing = 6;
+        ecx_SDOwrite(&ecx_context, slave, 0x6060, 0, FALSE, sizeof(mode_homing), &mode_homing, EC_TIMEOUTRXM);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+        // Start Homing (Bit 4 = 1)
+        write_controlword(slave, 0x001F);
+
+        // Wait for Homing to complete
+        bool homing_complete = false;
+        while (!homing_complete) {
+            sw = read_statusword(slave);
+
+            // Bit 13: Homing Error
+            if (sw & 0x2000) {
+                RCLCPP_ERROR(rclcpp::get_logger("RASCLHardwareInterface"), "Homing error on slave %d! Statusword: 0x%04X", slave, sw);
+                return hardware_interface::CallbackReturn::ERROR;
+            }
+
+            // Bit 12: Homing Attained
+            if (sw & 0x1000) {
+                homing_complete = true;
+                RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Slave %d homing attained!", slave);
+            } else {
+                std::this_thread::sleep_for(std::chrono::milliseconds(100)); // Poll at 10Hz
+            }
+        }
+
+        // Stop Homing command
+        write_controlword(slave, 0x000F);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+        // Switch to Profile Position Mode (mode 1)
+        int8_t mode_pp = 1;
+        ecx_SDOwrite(&ecx_context, slave, 0x6060, 0, FALSE, sizeof(mode_pp), &mode_pp, EC_TIMEOUTRXM);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
         // Set command to current actual position initially
         hw_position_commands_[j] = read_actual_position(slave) / counts_per_rev_[j] * 2.0 * M_PI;
@@ -205,9 +262,17 @@ hardware_interface::return_type RASCLHardwareInterface::read(
     ecx_send_processdata(&ecx_context);
     ecx_receive_processdata(&ecx_context, EC_TIMEOUTRET);
 
+    static int print_counter = 0;
+    bool should_print = (print_counter++ % 100 == 0);
+
     for (size_t j = 0; j < info_.joints.size(); ++j) {
         int32_t raw_pos = read_actual_position(j + 1);
         hw_position_states_[j] = (raw_pos / counts_per_rev_[j]) * 2.0 * M_PI;
+
+        if (should_print) {
+            uint32_t inputs = read_digital_inputs(j + 1);
+            RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Slave %zu Digital Inputs (0x60FD): 0x%08X", j + 1, inputs);
+        }
     }
   } else {
     for (size_t j = 0; j < info_.joints.size(); ++j) {

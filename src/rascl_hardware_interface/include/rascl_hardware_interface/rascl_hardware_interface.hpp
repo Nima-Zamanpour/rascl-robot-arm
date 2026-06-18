@@ -61,6 +61,7 @@ private:
   // EtherCAT helper functions
   void write_controlword(uint16_t slave, uint16_t value);
   uint16_t read_statusword(uint16_t slave);
+  uint32_t read_digital_inputs(uint16_t slave);
   int32_t read_actual_position(uint16_t slave);
 };
 
