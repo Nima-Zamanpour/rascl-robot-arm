@@ -17,13 +17,14 @@ This can be checked by running `podman -v`.
 To launch the container run the `rosws` script by running `./rosws.sh` in a terminal.
 This may take a few minutes.
 
-## EtherCAT
+## Architecture Overview
 
-This software is using [SOEM](add link here)
+This repository is divided into two primary ROS 2 packages:
 
-[Docs](https://deepwiki.com/OpenEtherCATsociety/SOEM/2.1-ethercat-master-core)
+1. **`rascl_description`**: Contains the physical URDF, collision meshes, RViz configurations, and `ros2_control` parameters for the robot.
+2. **`rascl_hardware_interface`**: A custom `SystemInterface` plugin that communicates with the Faulhaber MC5004 motor drives via EtherCAT.
 
-### Testing
+### EtherCAT Communication
+This project uses the [Simple Open EtherCAT Master (SOEM)](https://openethercatsociety.github.io/) library (`libsoem`) to communicate with the hardware. For maximum performance and reliability, the hardware interface implements a dedicated background worker thread to handle EtherCAT SDO operations asynchronously, guaranteeing smooth 100 Hz RT-loop execution without network jitter.
 
-Read 60 41
-TxPDO1
+For detailed package documentation and usage instructions, please refer to the specific README files inside the `src/rascl_description` and `src/rascl_hardware_interface` directories.
