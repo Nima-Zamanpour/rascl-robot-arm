@@ -23,3 +23,34 @@ To launch the real robot:
 ```bash
 ros2 launch rascl_description rascl_control.launch.py
 ```
+
+## Interacting with the Robot
+
+Once the robot is launched, you can interact with it using standard ROS 2 tools.
+
+### Viewing Joint States
+To see the real-time physical joint values (positions, velocities, etc.) as read from the encoders:
+```bash
+ros2 topic echo /joint_states
+```
+
+### Commanding the Robot
+The easiest way to move the robot manually is to use the `rqt_joint_trajectory_controller` GUI plugin:
+```bash
+ros2 run rqt_joint_trajectory_controller rqt_joint_trajectory_controller
+```
+
+Alternatively, you can send an action goal directly from the terminal to the trajectory controller:
+```bash
+ros2 action send_goal /rascl_arm_controller/follow_joint_trajectory control_msgs/action/FollowJointTrajectory "{
+  trajectory: {
+    joint_names: ['shoulder_joint', 'upperarm_joint', 'lowerarm_joint', 'gripper_shaft_joint'],
+    points: [
+      {
+        positions: [0.5, 0.5, 0.5, 0.0],
+        time_from_start: {sec: 2, nanosec: 0}
+      }
+    ]
+  }
+}"
+```
