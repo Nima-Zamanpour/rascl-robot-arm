@@ -10,11 +10,27 @@ To achieve high-frequency control loop updates (e.g., 100 Hz) without suffering 
 2. **Background SDO Thread (`sdo_worker`)**: A dedicated background thread handles the blocking `ecx_SDOread` and `ecx_SDOwrite` calls. It constantly polls the physical hardware and updates the atomic variables.
 3. **EMI Mitigation (Mode 1)**: To prevent massive step inputs that generate Electromagnetic Interference (EMI) and corrupt the EtherCAT mailbox, the drives are operated in **Profile Position Mode (Mode 1)** rather than Cyclic Synchronous Position (Mode 8). The background thread cleverly caches targets and toggles the Controlword's "New Setpoint" bit only when necessary, ensuring smooth, hardware-interpolated trajectories.
 
-## Calibration
+## Calibration & Physical Limits
 
-This package includes a dynamic calibration utility to automatically discover joint limits.
-- **`rascl_calibrate_limits`**: An executable that performs a physical sweep of the limit switches to calculate exact software limits. The limits are saved to `rascl_calibration.txt` and automatically loaded by the hardware interface on activation.
+This package includes a standalone dynamic calibration utility that automatically discovers the true physical limits of each joint.
 
+### Running the Calibration
+Before launching the full `ros2_control` stack for the first time, you should run the calibration tool. Make sure the robot is powered on and the EtherCAT network is connected:
+
+```bash
+ros2 run rascl_hardware_interface rascl_calibrate_limits enp2s0
+```
+*(Replace `enp2s0` with your actual network interface if it differs).*
+
+### What happens during calibration?
+1. The tool places the drives in **Mode 6 (Homing)** and homes all joints to their middle sensor so they are perfectly centered at `0.0 rad`.
+2. It then switches to **Mode 1 (Profile Position Mode)** and smoothly rotates each joint towards its extreme ends.
+3. The instant the physical limit switch triggers, the tool records the exact encoder angle.
+4. It repeats this for the negative and positive directions of all 3 main joints.
+5. The exact physical boundaries are automatically saved to `rascl_calibration.txt` in your active workspace.
+
+### Loading Limits
+When you launch the `rascl_hardware_interface` via `ros2_control`, it automatically looks for `rascl_calibration.txt` in the active directory. If found, it safely clamps all ROS 2 commands to these exact physical limits, guaranteeing the robot can never crash into its own hard stops!
 ## Usage
 
 The hardware interface is automatically loaded by the `controller_manager` via the URDF `<ros2_control>` tag.
