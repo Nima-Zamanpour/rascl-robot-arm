@@ -1,0 +1,25 @@
+wp3_tsk1:
+  ros__parameters:
+    trajectory_file: /root/ws/src/rascl_wp3_ss26_group2/data/task1_trajectory.csv
+    trajectory_action: /rascl_arm_controller/follow_joint_trajectory
+    final_hold_seconds: 5.0
+
+wp3_tsk2:
+  ros__parameters:
+    urdf_path: /root/ws/install/rascl_description/share/rascl_description/urdf/rasclOnlyBaseShoulder.urdf
+    # Temporary reachable smoke-test goal; replace after workspace sampling.
+    goal_x: 0.20
+    goal_y: 0.0
+    # IK-confirmed reachable drop-off at radius 0.20. Valid z range: -0.05 to 0.25.
+    goal_z: -0.05
+    motion_duration: 8.0
+    gripper_action_duration: 2.0
+    # Relative shaft rotation used for the first hardware calibration.
+    # Change the sign if this direction opens instead of closing the claw.
+    gripper_close_delta: 150.0
+    minimum_feasible_radius: 0.00
+    # Widened for testing — tighten to measured collision-free radius for final task.
+    maximum_feasible_radius: 0.35
+    minimum_shoulder_angle: -1.57079632679
+    maximum_shoulder_angle: 1.57079632679
+    trajectory_action: /rascl_arm_controller/follow_joint_trajectory

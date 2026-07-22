@@ -6,7 +6,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # Install dependencies
 RUN apt-get update && \
   apt-get install -y \
-  python3-pip ros-jazzy-rviz2 ros-jazzy-rqt-common-plugins ros-jazzy-xacro ros-jazzy-joint-state-publisher-gui ros-jazzy-ros2-control ros-jazzy-ros2-controllers \
+  python3-pip python3-numpy python3-scipy ros-jazzy-rviz2 ros-jazzy-rqt-common-plugins ros-jazzy-xacro ros-jazzy-joint-state-publisher-gui ros-jazzy-ros2-control ros-jazzy-ros2-controllers \
   libserial-dev \
   curl build-essential less htop tree nano vim neovim \
   && \
@@ -15,6 +15,10 @@ RUN apt-get update && \
   apt-get clean && \
   rm -rf /var/lib/apt/lists/*
 RUN python3 -m pip install --break-system-packages pysoem
+
+# Pinocchio provides URDF-based FK, Jacobians, and numerical IK.
+RUN python3 -m pip install --no-cache-dir --break-system-packages --ignore-installed pin \
+  && python3 -c "import pinocchio; print('Pinocchio import OK')"
 
 # Install python dependencies
 RUN python3 -m pip install --no-cache-dir --break-system-packages \

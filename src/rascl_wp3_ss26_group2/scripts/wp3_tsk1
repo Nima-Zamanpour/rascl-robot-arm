@@ -1,0 +1,5 @@
+#!/usr/bin/env python3
+from rascl_wp3_ss26_group2.task1_node import main
+
+if __name__ == '__main__':
+    main()

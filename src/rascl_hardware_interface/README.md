@@ -8,7 +8,7 @@ To achieve high-frequency control loop updates (e.g., 100 Hz) without suffering 
 
 1. **Real-Time Thread (`ros2_control`)**: The `read()` and `write()` methods execute in `< 1 us`. They perform no network I/O and interact exclusively with thread-safe `std::atomic` variables. This guarantees that the `controller_manager` will never overrun due to network delays.
 2. **Background SDO Thread (`sdo_worker`)**: A dedicated background thread handles the blocking `ecx_SDOread` and `ecx_SDOwrite` calls. It constantly polls the physical hardware and updates the atomic variables.
-3. **EMI Mitigation (Mode 1)**: To prevent massive step inputs that generate Electromagnetic Interference (EMI) and corrupt the EtherCAT mailbox, the drives are operated in **Profile Position Mode (Mode 1)** rather than Cyclic Synchronous Position (Mode 8). The background thread cleverly caches targets and toggles the Controlword's "New Setpoint" bit only when necessary, ensuring smooth, hardware-interpolated trajectories.
+3. **EMI Mitigation (Mode 8 Step-Limiter)**: To prevent massive step inputs that generate Electromagnetic Interference (EMI) and corrupt the EtherCAT mailbox, the drives are operated in **Cyclic Synchronous Position Mode (Mode 8)**. Because SDO updates are much slower than the drive's internal interpolation, the background thread implements a mathematical Step Limiter. This mathematically caps the maximum allowed position jump per SDO write, guaranteeing smooth trajectories and preventing current spikes and mailbox timeouts.
 
 ## Calibration & Physical Limits
 

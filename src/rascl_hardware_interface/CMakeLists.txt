@@ -36,8 +36,11 @@ target_link_libraries(rascl_hardware_interface soem)
 add_executable(rascl_calibrate_limits src/rascl_calibrate_limits.cpp)
 target_link_libraries(rascl_calibrate_limits soem)
 
+add_executable(rascl_csp_probe src/rascl_csp_probe.cpp)
+target_link_libraries(rascl_csp_probe soem)
+
 install(
-  TARGETS rascl_hardware_interface rascl_calibrate_limits
+  TARGETS rascl_hardware_interface rascl_calibrate_limits rascl_csp_probe
   DESTINATION lib/${PROJECT_NAME}
 )
 

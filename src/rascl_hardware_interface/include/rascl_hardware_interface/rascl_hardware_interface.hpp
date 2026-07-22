@@ -112,6 +112,8 @@ private:
   bool use_fake_hardware_;
   /// The network adapter to use for EtherCAT (e.g., "enp2s0").
   std::string adapter_;
+  /// Whether the EtherCAT context is initialized and needs cleanup.
+  bool ethercat_initialized_ = false;
 
   /// State buffers exposed to ros2_control.
   std::vector<double> hw_position_states_;
@@ -127,6 +129,11 @@ private:
 
   /// Constants for encoder scaling (Faulhaber 3216 BX4 + 196:1 gear + 1.25 external reduction).
   std::vector<double> counts_per_rev_ = {4014080.0, 4014080.0, 4014080.0, 3876.0};
+
+  /// Byte offsets discovered from each drive's assigned PDO maps.
+  uint32_t rx_controlword_offset_[4] = {0, 0, 0, 0};
+  uint32_t rx_target_position_offset_[4] = {2, 2, 2, 2};
+  uint32_t tx_actual_position_offset_[4] = {2, 2, 2, 2};
 
   /**
    * @brief Writes a 16-bit controlword to a specific slave via SDO.

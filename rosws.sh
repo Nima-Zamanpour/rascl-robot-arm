@@ -49,7 +49,7 @@ if ${NO_ATTACH:-false} || ! docker ps --format "{{.Names}}" | grep -q "$CONTAINE
     -e "QT_X11_NO_MITSHM=1" \
     -e LIBGL_ALWAYS_SOFTWARE=0 \
     -e MESA_GL_VERSION_OVERRIDE=3.3 \
-    -u ${localEnv:UID}:${localEnv:GID} \
+    -u $(id -u):$(id -g) \
     --log-driver=none \
     --device /dev/cpu_dma_latency \
     ${IMAGE_NAME}
