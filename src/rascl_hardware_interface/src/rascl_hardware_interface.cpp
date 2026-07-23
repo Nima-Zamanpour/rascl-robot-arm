@@ -31,6 +31,91 @@
 namespace rascl_hardware_interface
 {
 
+extern ecx_contextt ecx_context;
+
+namespace
+{
+void write_u16(uint8_t *buffer, uint16_t value)
+{
+  buffer[0] = static_cast<uint8_t>(value & 0xffU);
+  buffer[1] = static_cast<uint8_t>((value >> 8U) & 0xffU);
+}
+
+void write_i32(uint8_t *buffer, int32_t value)
+{
+  const uint32_t bits = static_cast<uint32_t>(value);
+  buffer[0] = static_cast<uint8_t>(bits & 0xffU);
+  buffer[1] = static_cast<uint8_t>((bits >> 8U) & 0xffU);
+  buffer[2] = static_cast<uint8_t>((bits >> 16U) & 0xffU);
+  buffer[3] = static_cast<uint8_t>((bits >> 24U) & 0xffU);
+}
+
+int32_t read_i32(const uint8_t *buffer)
+{
+  const uint32_t bits =
+    static_cast<uint32_t>(buffer[0]) |
+    (static_cast<uint32_t>(buffer[1]) << 8U) |
+    (static_cast<uint32_t>(buffer[2]) << 16U) |
+    (static_cast<uint32_t>(buffer[3]) << 24U);
+  return static_cast<int32_t>(bits);
+}
+
+uint16_t read_u16(const uint8_t *buffer)
+{
+  return static_cast<uint16_t>(
+    static_cast<uint16_t>(buffer[0]) |
+    (static_cast<uint16_t>(buffer[1]) << 8U));
+}
+
+// One-time (non-cyclic) SDO-based introspection of the *actual* PDO mapping
+// configured on the drive, so we can prove (rather than assume) which CoE
+// object/sub-index/bit-length lives at each byte offset in the process
+// image. Only ever called from on_configure(), never from the cyclic
+// sdo_worker() loop.
+void log_pdo_mapping(uint16_t slave, uint16_t assign_index, const char *label)
+{
+  uint16_t num_pdos = 0;
+  int os = sizeof(num_pdos);
+  if (ecx_SDOread(&ecx_context, slave, assign_index, 0, FALSE, &os, &num_pdos, EC_TIMEOUTRXM) <= 0) {
+    RCLCPP_WARN(
+      rclcpp::get_logger("RASCLHardwareInterface"),
+      "Slave %u: failed to read %s assign (0x%04x:0)", slave, label, assign_index);
+    return;
+  }
+  for (uint16_t pdo_i = 1; pdo_i <= num_pdos; ++pdo_i) {
+    uint16_t map_index = 0;
+    os = sizeof(map_index);
+    if (ecx_SDOread(
+        &ecx_context, slave, assign_index, static_cast<uint8_t>(pdo_i), FALSE, &os, &map_index,
+        EC_TIMEOUTRXM) <= 0)
+    {
+      continue;
+    }
+    uint8_t num_entries = 0;
+    os = sizeof(num_entries);
+    ecx_SDOread(&ecx_context, slave, map_index, 0, FALSE, &os, &num_entries, EC_TIMEOUTRXM);
+    uint32_t bit_offset = 0;
+    for (uint8_t entry_i = 1; entry_i <= num_entries; ++entry_i) {
+      uint32_t entry = 0;
+      os = sizeof(entry);
+      if (ecx_SDOread(
+          &ecx_context, slave, map_index, entry_i, FALSE, &os, &entry, EC_TIMEOUTRXM) <= 0)
+      {
+        continue;
+      }
+      const uint16_t obj_index = static_cast<uint16_t>(entry >> 16U);
+      const uint8_t obj_sub = static_cast<uint8_t>((entry >> 8U) & 0xffU);
+      const uint8_t bit_len = static_cast<uint8_t>(entry & 0xffU);
+      RCLCPP_INFO(
+        rclcpp::get_logger("RASCLHardwareInterface"),
+        "Slave %u %s map 0x%04x entry %u: object 0x%04x:%u, %u bits, byte offset %u",
+        slave, label, map_index, entry_i, obj_index, obj_sub, bit_len, bit_offset / 8U);
+      bit_offset += bit_len;
+    }
+  }
+}
+}  // namespace
+
 // SOEM buffer
 char IOmap[4096];
 ecx_contextt ecx_context;
@@ -102,6 +187,19 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_configure(
       if (ecx_config_init(&ecx_context) > 0) {
     RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "%d slaves found.", ecx_context.slavecount);
     ecx_config_map_group(&ecx_context, &IOmap, 0);
+    for (int slave = 1; slave <= ecx_context.slavecount; ++slave) {
+      if (ecx_context.slavelist[slave].Obytes < 6 || ecx_context.slavelist[slave].Ibytes < 8) {
+        RCLCPP_ERROR(
+          rclcpp::get_logger("RASCLHardwareInterface"),
+          "Slave %d PDO map is too small: Rx %u bytes, Tx %u bytes",
+          slave, ecx_context.slavelist[slave].Obytes, ecx_context.slavelist[slave].Ibytes);
+        return hardware_interface::CallbackReturn::ERROR;
+      }
+      RCLCPP_INFO(
+        rclcpp::get_logger("RASCLHardwareInterface"),
+        "Slave %d PDO map: Rx %u bytes, Tx %u bytes; actual position at Tx byte 4",
+        slave, ecx_context.slavelist[slave].Obytes, ecx_context.slavelist[slave].Ibytes);
+    }
     ethercat_initialized_ = true;
     ecx_configdc(&ecx_context);
     
@@ -122,14 +220,26 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_configure(
 
 void RASCLHardwareInterface::write_controlword(uint16_t slave, uint16_t value)
 {
-  ecx_SDOwrite(&ecx_context, slave, 0x6040, 0, FALSE, sizeof(value), &value, EC_TIMEOUTRXM);
+  const int result = ecx_SDOwrite(
+    &ecx_context, slave, 0x6040, 0, FALSE, sizeof(value), &value, EC_TIMEOUTRXM);
+  if (result <= 0) {
+    RCLCPP_ERROR(
+      rclcpp::get_logger("RASCLHardwareInterface"),
+      "Slave %u: SDO write 0x6040=0x%04x failed (result %d)", slave, value, result);
+  }
 }
 
 uint16_t RASCLHardwareInterface::read_statusword(uint16_t slave)
 {
   uint16_t value = 0;
   int os = sizeof(value);
-  ecx_SDOread(&ecx_context, slave, 0x6041, 0, FALSE, &os, &value, EC_TIMEOUTRXM);
+  const int result = ecx_SDOread(
+    &ecx_context, slave, 0x6041, 0, FALSE, &os, &value, EC_TIMEOUTRXM);
+  if (result <= 0 || os != static_cast<int>(sizeof(value))) {
+    RCLCPP_ERROR(
+      rclcpp::get_logger("RASCLHardwareInterface"),
+      "Slave %u: SDO read 0x6041 failed (result %d, size %d)", slave, result, os);
+  }
   return value;
 }
 
@@ -201,10 +311,20 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_activate(
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
 
-  // ── Pass 2: Set all drives to Factory Homing Mode (Mode 6) ───────────────
+  // ── Pass 2: Set ALL drives to Factory Homing Mode (Mode 6) ──────────────
   for (size_t j = 0; j < num_joints; ++j) {
+    uint16_t slave = j + 1;
+    
+    if (slave == 4) {
+      // Gripper has no limit switches; use Homing Method 35 (Current Position)
+      int8_t homing_method = 35;
+      ecx_SDOwrite(&ecx_context, slave, 0x6098, 0, FALSE, sizeof(homing_method), &homing_method, EC_TIMEOUTRXM);
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+
     int8_t mode = 6;
-    ecx_SDOwrite(&ecx_context, j + 1, 0x6060, 0, FALSE, sizeof(mode), &mode, EC_TIMEOUTRXM);
+    ecx_SDOwrite(&ecx_context, slave, 0x6060, 0, FALSE, sizeof(mode), &mode, EC_TIMEOUTRXM);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
   }
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
@@ -215,7 +335,7 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_activate(
   }
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
-  // ── Pass 4: Wait for all joints to attain Home (Bit 12 of Statusword) ────
+  // ── Pass 4: Wait for ALL joints to attain Home (Bit 12 of Statusword) ──
   std::vector<bool> homed(num_joints, false);
   int timeout = 0;
   bool all_done = false;
@@ -251,33 +371,52 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_activate(
     }
   }
 
-  // ── Pass 5: Stop homing (0x000F) ─────────────────────────────────────────
+  // ── Pass 5: Stop Homing on ALL joints (Controlword 0x000F) ──────────────
   for (size_t j = 0; j < num_joints; ++j) {
     write_controlword(j + 1, 0x000F);
   }
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
-  RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "All joints successfully homed to factory zero!");
+  RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Arm joints successfully homed to factory zero!");
 
-  // ── Pass 6: Switch ALL drives to Mode 8 (Cyclic Synchronous Position) ────────────
+  // ── Pass 6: Switch ALL drives to Mode 1 (Profile Position) ───────────────────────
   for (size_t j = 0; j < num_joints; ++j) {
     uint16_t slave = j + 1;
     
-    // Configure Interpolation Time Period (0x60C2) to match our SDO cycle time!
-    // Our sdo_worker updates each joint every ~16ms (4 joints * 2 ops * 2ms sleep).
-    // By setting the interpolation time to 16ms, the drive smoothly connects the SDO points!
+    // Reset controlword state machine to cleanly transition from homing.
+    write_controlword(slave, 0x0006); // Shutdown
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    
     uint8_t interp_time_value = 16; 
     int8_t interp_time_index = -3; // 10^-3 seconds = ms
     ecx_SDOwrite(&ecx_context, slave, 0x60C2, 1, FALSE, sizeof(interp_time_value), &interp_time_value, EC_TIMEOUTRXM);
     ecx_SDOwrite(&ecx_context, slave, 0x60C2, 2, FALSE, sizeof(interp_time_index), &interp_time_index, EC_TIMEOUTRXM);
 
-    int8_t mode8 = 8; // CSP Mode
-    ecx_SDOwrite(&ecx_context, slave, 0x6060, 0, FALSE, sizeof(mode8), &mode8, EC_TIMEOUTRXM);
+    int8_t mode1 = 1; // Profile Position Mode
+    ecx_SDOwrite(&ecx_context, slave, 0x6060, 0, FALSE, sizeof(mode1), &mode1, EC_TIMEOUTRXM);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+
+    uint32_t profile_velocity = (slave == 4) ? 10000U : 500000U;
+    uint32_t profile_acceleration = (slave == 4) ? 20000U : 1000000U;
+    uint32_t profile_deceleration = profile_acceleration;
+    ecx_SDOwrite(
+      &ecx_context, slave, 0x6081, 0, FALSE, sizeof(profile_velocity),
+      &profile_velocity, EC_TIMEOUTRXM);
+    ecx_SDOwrite(
+      &ecx_context, slave, 0x6083, 0, FALSE, sizeof(profile_acceleration),
+      &profile_acceleration, EC_TIMEOUTRXM);
+    ecx_SDOwrite(
+      &ecx_context, slave, 0x6084, 0, FALSE, sizeof(profile_deceleration),
+      &profile_deceleration, EC_TIMEOUTRXM);
+
+    write_controlword(slave, 0x0007); // Switch On
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    write_controlword(slave, 0x000F); // Enable Operation
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
     
-    std::this_thread::sleep_for(std::chrono::milliseconds(30));
     hw_position_commands_[j] = (read_actual_position(slave) / counts_per_rev_[j] * 2.0 * M_PI) + home_offsets_[j];
     hw_position_states_[j] = hw_position_commands_[j];
-    RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Slave %d ready in CSP Mode. Initial pos: %f rad", slave, current_pos_[slave-1].load());
+    RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Slave %d ready in Profile Position Mode. Initial pos: %f rad", slave, current_pos_[slave-1].load());
     
     current_pos_[j].store(hw_position_states_[j]);
     target_pos_[j].store(hw_position_commands_[j]);
@@ -362,98 +501,130 @@ hardware_interface::return_type RASCLHardwareInterface::write(
 void RASCLHardwareInterface::sdo_worker()
 {
   const size_t n = 4;
-  size_t idx = 0;        // which slave to service next
-  bool do_read = true;   // alternate between read and write pass
-
-  // Cache to prevent spamming unnecessary writes
-  std::vector<int32_t> last_written_targets(n, -2147483648);
-
-  // Maximum allowed counts to move per SDO cycle.
-  // We use 5000 counts per 16ms full cycle. 5000 is safe and smooth.
-  const int32_t MAX_STEP_COUNTS = 5000;
-
-  auto next_wake_time = std::chrono::steady_clock::now();
-
-  uint32_t fault_check_cycles = 0;
+  int32_t last_sdo_target[4] = {
+    std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::min(),
+    std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::min()};
+  int32_t candidate_target[4] = {
+    std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::min(),
+    std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::min()};
+  std::chrono::steady_clock::time_point candidate_since[4] = {
+    std::chrono::steady_clock::time_point::min(),
+    std::chrono::steady_clock::time_point::min(),
+    std::chrono::steady_clock::time_point::min(),
+    std::chrono::steady_clock::time_point::min()};
+  std::chrono::steady_clock::time_point next_sdo_time =
+    std::chrono::steady_clock::time_point::min();
+  size_t sdo_cursor = 0;
+  bool clear_trigger[4] = {false, false, false, false};
+  uint32_t status_log_cycles[4] = {0, 0, 0, 0};
 
   while (!stop_sdo_thread_.load()) {
-    // Process EtherCAT watchdog
-    ecx_send_processdata(&ecx_context);
-    ecx_receive_processdata(&ecx_context, EC_TIMEOUTRET);
-
-    // Every 50 cycles (~800ms) check for drive faults and auto-reset.
-    // This handles over-travel and drive-fault conditions gracefully.
-    if (++fault_check_cycles % 50 == 0) {
-      for (size_t i = 0; i < n; ++i) {
-        uint16_t sw = read_statusword(i + 1);
-        if (sw & 0x0008) { // Fault bit (bit 3) is set
-          RCLCPP_WARN(
-            rclcpp::get_logger("RASCLHardwareInterface"),
-            "Drive %zu in FAULT (statusword 0x%04x) — resetting!", i + 1, sw);
-          write_controlword(i + 1, 0x0080); // Fault reset
-          std::this_thread::sleep_for(std::chrono::milliseconds(10));
-          write_controlword(i + 1, 0x0006); // Shutdown
-          std::this_thread::sleep_for(std::chrono::milliseconds(10));
-          write_controlword(i + 1, 0x0007); // Switch on
-          std::this_thread::sleep_for(std::chrono::milliseconds(10));
-          write_controlword(i + 1, 0x000F); // Enable operation
-          // Reset the cached target so it re-syncs to current position
-          last_written_targets[i] = -2147483648;
-        }
-      }
+    if (!ethercat_initialized_) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      continue;
     }
 
-    if (do_read) {
-      // Read ONE encoder position
-      int32_t raw_pos = read_actual_position(idx + 1);
-      double pos_rad = (raw_pos / counts_per_rev_[idx]) * 2.0 * M_PI + home_offsets_[idx];
-      current_pos_[idx].store(pos_rad);
-    } else {
-      // Write ONE target position
+    const auto now = std::chrono::steady_clock::now();
+    bool sdo_sent = false;
+    for (size_t offset = 0; offset < n; ++offset) {
+      const size_t idx = (sdo_cursor + offset) % n;
+      if (clear_trigger[idx]) {
+        uint16_t clear = 0x000F;
+        const int clear_result = ecx_SDOwrite(
+          &ecx_context, static_cast<uint16_t>(idx + 1), 0x6040, 0, FALSE,
+          sizeof(clear), &clear, EC_TIMEOUTRXM);
+        if (clear_result > 0) {
+          clear_trigger[idx] = false;
+        } else {
+          RCLCPP_ERROR(
+            rclcpp::get_logger("RASCLHardwareInterface"),
+            "Slave %zu failed to clear profile-position trigger (result %d)",
+            idx + 1, clear_result);
+        }
+        continue;
+      }
       double safe_cmd = target_pos_[idx].load();
       if (!std::isnan(safe_cmd)) {
         safe_cmd = std::clamp(safe_cmd, limit_min_[idx], limit_max_[idx]);
-        double motor_rad = safe_cmd - home_offsets_[idx];
-        int32_t target_counts = static_cast<int32_t>((motor_rad / (2.0 * M_PI)) * counts_per_rev_[idx]);
+        const double motor_rad = safe_cmd - home_offsets_[idx];
+        const int32_t target_counts = static_cast<int32_t>(
+          (motor_rad / (2.0 * M_PI)) * counts_per_rev_[idx]);
 
-        // STEP LIMITER (EMI PREVENTION)
-        if (last_written_targets[idx] == -2147483648) {
-            double current_rad = current_pos_[idx].load() - home_offsets_[idx];
-            last_written_targets[idx] = static_cast<int32_t>((current_rad / (2.0 * M_PI)) * counts_per_rev_[idx]);
+        if (target_counts != candidate_target[idx]) {
+          candidate_target[idx] = target_counts;
+          candidate_since[idx] = now;
+          continue;
+        }
+        if (now - candidate_since[idx] < std::chrono::milliseconds(100)) {
+          continue;
         }
 
-        int32_t diff = target_counts - last_written_targets[idx];
-        if (diff > MAX_STEP_COUNTS) {
-            target_counts = last_written_targets[idx] + MAX_STEP_COUNTS;
-        } else if (diff < -MAX_STEP_COUNTS) {
-            target_counts = last_written_targets[idx] - MAX_STEP_COUNTS;
-        }
-
-        if (target_counts != last_written_targets[idx]) {
-          // We DO NOT spam controlword toggles here, preventing mailbox flooding and segfaults!
-          ecx_SDOwrite(&ecx_context, idx + 1, 0x607A, 0, FALSE, sizeof(target_counts), &target_counts, EC_TIMEOUTRXM);
-          last_written_targets[idx] = target_counts;
+        if (!sdo_sent && now >= next_sdo_time && target_counts != last_sdo_target[idx]) {
+          int32_t sdo_target = target_counts;
+          const int target_result = ecx_SDOwrite(
+            &ecx_context, static_cast<uint16_t>(idx + 1), 0x607A, 0, FALSE,
+            sizeof(sdo_target), &sdo_target, EC_TIMEOUTRXM);
+          uint16_t trigger = 0x003F;
+          const int trigger_result = ecx_SDOwrite(
+            &ecx_context, static_cast<uint16_t>(idx + 1), 0x6040, 0, FALSE,
+            sizeof(trigger), &trigger, EC_TIMEOUTRXM);
+          sdo_sent = true;
+          next_sdo_time = now + std::chrono::milliseconds(100);
+          sdo_cursor = (idx + 1) % n;
+          if (target_result > 0 && trigger_result > 0) {
+            last_sdo_target[idx] = target_counts;
+            clear_trigger[idx] = true;
+            RCLCPP_INFO(
+              rclcpp::get_logger("RASCLHardwareInterface"),
+              "Slave %zu accepted SDO motion target %d counts", idx + 1, target_counts);
+          } else {
+            RCLCPP_ERROR(
+              rclcpp::get_logger("RASCLHardwareInterface"),
+              "Slave %zu motion SDO failed: target=%d result=%d trigger=%d",
+              idx + 1, target_counts, target_result, trigger_result);
+          }
         }
       }
     }
 
-    // Advance: after each write, move to the next joint
-    if (!do_read) {
-      idx = (idx + 1) % n;
+    int wkc = 1;
+    if (!sdo_sent) {
+      ecx_send_processdata(&ecx_context);
+      wkc = ecx_receive_processdata(&ecx_context, EC_TIMEOUTRET);
     }
-    do_read = !do_read;
+    if (!sdo_sent && wkc <= 0) {
+      RCLCPP_WARN(
+        rclcpp::get_logger("RASCLHardwareInterface"),
+        "EtherCAT process-data exchange returned WKC %d", wkc);
+    }
 
-    // Precision 500Hz loop (2ms spacing between operations)
-    next_wake_time += std::chrono::milliseconds(2);
-    
-    // Safety check: if the OS scheduler delayed us or an SDO blocked, 
-    // reset the clock so we don't spam the next packets back-to-back!
-    auto now = std::chrono::steady_clock::now();
-    if (next_wake_time < now) {
-        next_wake_time = now;
+    for (size_t idx = 0; idx < n; ++idx) {
+      const uint8_t *inputs = ecx_context.slavelist[idx + 1].inputs;
+      if (inputs == nullptr) {
+        continue;
+      }
+      const uint16_t statusword = read_u16(inputs);
+      if ((++status_log_cycles[idx] % 100) == 1 || (statusword & 0x0008) != 0) {
+        RCLCPP_INFO(
+          rclcpp::get_logger("RASCLHardwareInterface"),
+          "Slave %zu statusword=0x%04x setpoint_ack=%s fault=%s",
+          idx + 1, statusword, (statusword & 0x1000) ? "yes" : "no",
+          (statusword & 0x0008) ? "yes" : "no");
+      }
     }
-    
-    std::this_thread::sleep_until(next_wake_time);
+
+    for (size_t idx = 0; idx < n; ++idx) {
+      const uint8_t *inputs = ecx_context.slavelist[idx + 1].inputs;
+      if (inputs == nullptr) {
+        continue;
+      }
+      const int32_t raw_pos = read_i32(inputs + tx_actual_position_offset_[idx]);
+      const double pos_rad =
+        (raw_pos / counts_per_rev_[idx]) * 2.0 * M_PI + home_offsets_[idx];
+      current_pos_[idx].store(pos_rad);
+    }
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
 }
 

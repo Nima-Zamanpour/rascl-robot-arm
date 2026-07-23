@@ -20,9 +20,9 @@ rascl_arm_controller:
     state_interfaces:
       - position
     constraints:
-      goal_time: 2.0
+      goal_time: 10.0
       stopped_velocity_tolerance: 0.05
-      shoulder_joint: { goal: 0.3 }
-      upperarm_joint: { goal: 0.3 }
-      lowerarm_joint: { goal: 0.3 }
-      gripper_shaft_joint: { goal: 20.0 }
+      shoulder_joint: { goal: 0.05 }
+      upperarm_joint: { goal: 0.05 }
+      lowerarm_joint: { goal: 0.05 }
+      gripper_shaft_joint: { goal: 1.0 }

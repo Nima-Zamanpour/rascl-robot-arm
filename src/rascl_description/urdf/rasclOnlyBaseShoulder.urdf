@@ -107,12 +107,12 @@
     </collision>
   </link>
 
-  <joint name="gripper_shaft_joint" type="continuous">
+  <joint name="gripper_shaft_joint" type="revolute">
     <parent link="gripper_base" />
     <child link="gripper_shaft" />
     <origin xyz="-0.00 0.045 0.025" rpy="0 0 0" />
     <axis xyz="0 1 0" />
-    <limit effort="100" velocity="100" />
+    <limit lower="-100000.0" upper="100000.0" effort="10.0" velocity="100.0"/>
   </joint>
 
   <link name="gripper_shaft">

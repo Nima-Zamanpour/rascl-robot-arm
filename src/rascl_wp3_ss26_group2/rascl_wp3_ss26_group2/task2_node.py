@@ -106,9 +106,13 @@ class Task2Node(Node):
 
             def close_done(closed):
                 if not closed:
+                    self.get_logger().error('Gripper close trajectory failed')
                     self.busy = False
                     return
                 closed_position = self.current_gripper + self.gripper_close_delta
+                self.get_logger().info(
+                    f'Gripper close complete: {self.current_gripper:.4f} -> '
+                    f'{closed_position:.4f} rad')
                 
                 goal_target = self.goal
                 goal_target_up = self.goal + np.array([0.0, 0.0, 0.10])
@@ -148,6 +152,8 @@ class Task2Node(Node):
                         if opened:
                             self.current_gripper = closed_position - self.gripper_close_delta
                             self.get_logger().info('Cube transferred to goal and gripper opened')
+                        else:
+                            self.get_logger().error('Gripper open trajectory failed')
                         self.busy = False
 
                     self.controller.send_gripper_async(
@@ -162,6 +168,9 @@ class Task2Node(Node):
                 place_up1_pts = minimum_jerk_segment(self.current, res_place_up1.joints, self.duration / 2.0)
                 self.controller.send_arm_async(place_up1_pts, closed_position, place_up1_done)
 
+            self.get_logger().info(
+                f'Closing gripper: {self.current_gripper:.4f} -> '
+                f'{self.current_gripper + self.gripper_close_delta:.4f} rad')
             self.controller.send_gripper_async(
                 self.current,
                 self.current_gripper,

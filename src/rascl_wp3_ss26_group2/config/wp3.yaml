@@ -14,9 +14,9 @@ wp3_tsk2:
     goal_z: -0.05
     motion_duration: 8.0
     gripper_action_duration: 2.0
-    # Relative shaft rotation used for the first hardware calibration.
-    # Change the sign if this direction opens instead of closing the claw.
-    gripper_close_delta: 150.0
+    # Relative shaft rotation for cube pickup. Change the sign if this
+    # direction opens instead of closing the claw.
+    gripper_close_delta: 200.0
     minimum_feasible_radius: 0.00
     # Widened for testing — tighten to measured collision-free radius for final task.
     maximum_feasible_radius: 0.35
