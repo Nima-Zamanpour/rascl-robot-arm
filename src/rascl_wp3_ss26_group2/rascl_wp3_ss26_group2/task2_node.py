@@ -16,12 +16,34 @@ class Task2Node(Node):
     def __init__(self):
         super().__init__('wp3_tsk2')
         urdf = parameter_path(self, 'urdf_path', '')
-        self.kinematics = RobotKinematics(urdf)
+        world_offset = np.array([
+            float(self.declare_parameter('world_offset_x', 0.0).value),
+            float(self.declare_parameter('world_offset_y', 0.0).value),
+            float(self.declare_parameter('world_offset_z', 0.0).value),
+        ])
+        tool_offset = np.array([
+            float(self.declare_parameter('tool_offset_x', 0.0).value),
+            float(self.declare_parameter('tool_offset_y', 0.0).value),
+            float(self.declare_parameter('tool_offset_z', 0.0).value),
+        ])
+        xy_transform = np.array([
+            float(self.declare_parameter('xy_transform_xx', 1.0).value),
+            float(self.declare_parameter('xy_transform_xy', 0.0).value),
+            float(self.declare_parameter('xy_transform_yx', 0.0).value),
+            float(self.declare_parameter('xy_transform_yy', 1.0).value),
+        ])
+        self.kinematics = RobotKinematics(
+            urdf,
+            world_offset=world_offset,
+            tool_offset=tool_offset,
+            xy_transform=xy_transform,
+        )
         self.goal = np.array([
             float(self.declare_parameter('goal_x', 0.30).value),
             float(self.declare_parameter('goal_y', 0.0).value),
-            float(self.declare_parameter('goal_z', 0.20).value),
         ])
+        self.pickup_z = float(self.declare_parameter('pickup_z', -0.06).value)
+        self.approach_height = float(self.declare_parameter('approach_height', 0.10).value)
         self.duration = float(self.declare_parameter('motion_duration', 2.0).value)
         self.gripper_action_duration = float(self.declare_parameter(
             'gripper_action_duration', 1.0
@@ -45,9 +67,15 @@ class Task2Node(Node):
         self.current = np.zeros(3)
         self.current_gripper = 0.0
         self.state_initialized = False
+        self.reported_fk = False
         self.busy = False
         self.create_subscription(JointState, '/joint_states', self._joint_state, 10)
         self.create_subscription(Point, '/goal_poses', self._cube_pose, 10)
+        self.get_logger().info(
+            f'Fixed pickup height: z={self.pickup_z:.4f} m, '
+            f'approach height={self.approach_height:.4f} m, '
+            f'world offset=({world_offset[0]:.4f}, {world_offset[1]:.4f}, '
+            f'{world_offset[2]:.4f}) m')
 
     def _joint_state(self, message: JointState):
         values = joint_values(message, ARM_JOINTS)
@@ -58,6 +86,16 @@ class Task2Node(Node):
             self.current_gripper = gripper_values[0]
         if values is not None and gripper_values is not None:
             self.state_initialized = True
+            if not self.reported_fk:
+                zero_position = self.kinematics.forward_position(np.zeros(3))
+                tool_position = self.kinematics.forward_position(self.current)
+                self.get_logger().info(
+                    f'Zero-pose tool FK: x={zero_position[0]:.4f}, '
+                    f'y={zero_position[1]:.4f}, z={zero_position[2]:.4f} m; '
+                    f'current-pose tool FK: x={tool_position[0]:.4f}, '
+                    f'y={tool_position[1]:.4f}, z={tool_position[2]:.4f} m; '
+                    f'pickup z={self.pickup_z:.4f} m')
+                self.reported_fk = True
 
     def _cube_pose(self, message: Point):
         if not self.state_initialized:
@@ -66,26 +104,23 @@ class Task2Node(Node):
         if self.busy:
             self.get_logger().warning('Ignoring cube pose while another cube is active')
             return
-        target = np.array([message.x, message.y, message.z], dtype=float)
-        radius = float(np.linalg.norm(target[:2]))
-        shoulder_angle = float(np.arctan2(target[1], target[0]))
-        if not self.minimum_radius <= radius <= self.maximum_radius:
-            self.get_logger().error(
-                f'Cube radius {radius:.3f} is outside '
-                f'[{self.minimum_radius:.3f}, {self.maximum_radius:.3f}]'
-            )
-            return
-        if not self.minimum_shoulder_angle <= shoulder_angle <= self.maximum_shoulder_angle:
-            self.get_logger().error(
-                f'Cube shoulder angle {shoulder_angle:.3f} is outside the configured range'
-            )
-            return
-        target_up = target + np.array([0.0, 0.0, 0.10])
-        res_pick_up = self.kinematics.inverse_position(target_up, self.current)
-        res_pick_down = self.kinematics.inverse_position(target, res_pick_up.joints if res_pick_up.success else self.current)
+        # The goal message uses only XY. Point.z is intentionally ignored.
+        target = np.array([message.x, message.y, self.pickup_z], dtype=float)
+        self.get_logger().info(
+            f'Received XY goal: x={target[0]:.3f}, y={target[1]:.3f} m')
+        target_up = target + np.array([0.0, 0.0, self.approach_height])
+        # Solve the contact pose first. Solving the approach from the current
+        # state can select a folded IK branch even when the contact pose is safe.
+        res_pick_down = self.kinematics.inverse_position(target, self.current)
+        res_pick_up = self.kinematics.inverse_position(
+            target_up, res_pick_down.joints if res_pick_down.success else self.current
+        )
         
         if not (res_pick_up.success and res_pick_down.success):
-            self.get_logger().error('No IK solution for pickup approach or grasp pose')
+            self.get_logger().error(
+                'No IK solution for pickup approach or grasp pose: '
+                f'grasp_error={res_pick_down.position_error:.4f}, '
+                f'approach_error={res_pick_up.position_error:.4f}')
             return
 
         self.busy = True
@@ -114,8 +149,8 @@ class Task2Node(Node):
                     f'Gripper close complete: {self.current_gripper:.4f} -> '
                     f'{closed_position:.4f} rad')
                 
-                goal_target = self.goal
-                goal_target_up = self.goal + np.array([0.0, 0.0, 0.10])
+                goal_target = np.array([self.goal[0], self.goal[1], self.pickup_z])
+                goal_target_up = goal_target + np.array([0.0, 0.0, self.approach_height])
                 
                 res_place_up1 = self.kinematics.inverse_position(target_up, self.current)
                 res_place_up2 = self.kinematics.inverse_position(goal_target_up, res_place_up1.joints)
