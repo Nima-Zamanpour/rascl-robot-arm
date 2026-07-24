@@ -144,7 +144,7 @@ class Task2Node(Node):
                     self.get_logger().error('Gripper close trajectory failed')
                     self.busy = False
                     return
-                closed_position = self.current_gripper + self.gripper_close_delta
+                closed_position = close_target_position
                 self.get_logger().info(
                     f'Gripper close complete: {self.current_gripper:.4f} -> '
                     f'{closed_position:.4f} rad')
@@ -206,10 +206,11 @@ class Task2Node(Node):
             self.get_logger().info(
                 f'Closing gripper: {self.current_gripper:.4f} -> '
                 f'{self.current_gripper + self.gripper_close_delta:.4f} rad')
+            close_target_position = self.current_gripper + self.gripper_close_delta
             self.controller.send_gripper_async(
                 self.current,
                 self.current_gripper,
-                self.current_gripper + self.gripper_close_delta,
+                close_target_position,
                 self.gripper_action_duration,
                 close_done,
             )
