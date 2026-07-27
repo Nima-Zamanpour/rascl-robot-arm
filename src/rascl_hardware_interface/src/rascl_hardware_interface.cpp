@@ -8,8 +8,11 @@
  * decoupled into a background thread (`sdo_worker`). The real-time `read()` and 
  * `write()` methods interact exclusively with std::atomic variables, executing in <1 us 
  * and guaranteeing zero overruns or EtherCAT jitter impacts on the control loop.
- * Furthermore, Mode 1 (Profile Position Mode) is utilized to prevent massive step 
- * current spikes (EMI) from crashing the physical SOEM mailbox.
+ * Motion runs in CSP (Cyclic Synchronous Position, Mode 8), as required by WP3:
+ * target positions stream over the cyclic RxPDO and actual positions return over
+ * the TxPDO. The SDO mailbox is only used while the motors are stationary (setup
+ * and mode switching), because EMI from motor current spikes corrupts mailbox
+ * replies and SOEM segfaults on a corrupted reply (ecx_mbxreceive/ecx_FPRD).
  */
 
 #include "rascl_hardware_interface/rascl_hardware_interface.hpp"
@@ -187,6 +190,11 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_configure(
       if (ecx_config_init(&ecx_context) > 0) {
     RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "%d slaves found.", ecx_context.slavecount);
     ecx_config_map_group(&ecx_context, &IOmap, 0);
+    expected_wkc_ =
+      ecx_context.grouplist[0].outputsWKC * 2 + ecx_context.grouplist[0].inputsWKC;
+    RCLCPP_INFO(
+      rclcpp::get_logger("RASCLHardwareInterface"),
+      "Process data mapped, expected WKC %d", expected_wkc_);
     for (int slave = 1; slave <= ecx_context.slavecount; ++slave) {
       if (ecx_context.slavelist[slave].Obytes < 6 || ecx_context.slavelist[slave].Ibytes < 8) {
         RCLCPP_ERROR(
@@ -263,86 +271,153 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_activate(
   const rclcpp_lifecycle::State & /*previous_state*/)
 {
   if (!use_fake_hardware_) {
-  // Request OP state for all slaves
-  for (int i = 1; i <= ecx_context.slavecount; i++) {
+  // Slaves only reach and STAY in OP while process data keeps flowing: any
+  // gap longer than the sync-manager watchdog (~100 ms) silently drops them
+  // back to SAFE_OP, where the drive keeps publishing inputs (feedback still
+  // looks alive!) but rejects all outputs. This is why every wait below pumps
+  // process data, and why WKC is checked against the expected value.
+  size_t num_joints = info_.joints.size();
+
+  int last_wkc = 0;
+  auto pump_pdo = [this, num_joints, &last_wkc](uint16_t controlword, int cycles) {
+    for (int k = 0; k < cycles; ++k) {
+      for (size_t j = 0; j < num_joints && j < 4; ++j) {
+        uint8_t *outputs = ecx_context.slavelist[j + 1].outputs;
+        if (outputs != nullptr) {
+          write_u16(outputs + rx_controlword_offset_[j], controlword);
+          write_i32(outputs + rx_target_position_offset_[j], last_target_counts_[j]);
+        }
+      }
+      ecx_send_processdata(&ecx_context);
+      last_wkc = ecx_receive_processdata(&ecx_context, EC_TIMEOUTRET);
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+  };
+
+  auto all_operational = [this]() {
+    ecx_readstate(&ecx_context);
+    for (int i = 1; i <= ecx_context.slavecount; i++) {
+      if (ecx_context.slavelist[i].state != EC_STATE_OPERATIONAL) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  auto ensure_operational = [this, &pump_pdo, &all_operational](uint16_t controlword) {
+    if (all_operational()) {
+      return true;
+    }
+    RCLCPP_WARN(
+      rclcpp::get_logger("RASCLHardwareInterface"),
+      "Slaves dropped out of OP state - re-requesting");
+    for (int i = 0; i <= ecx_context.slavecount; i++) {
+      ecx_context.slavelist[i].state = EC_STATE_OPERATIONAL;
+    }
+    ecx_writestate(&ecx_context, 0);
+    for (int attempt = 0; attempt < 50; ++attempt) {
+      pump_pdo(controlword, 1);
+      if (all_operational()) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  auto refresh_targets = [this, num_joints]() {
+    for (size_t j = 0; j < num_joints && j < 4; ++j) {
+      const uint8_t *inputs = ecx_context.slavelist[j + 1].inputs;
+      if (inputs != nullptr) {
+        last_target_counts_[j] = read_i32(inputs + tx_actual_position_offset_[j]);
+      }
+    }
+  };
+
+  // Request OP state for all slaves and pump until they arrive. Slave 0 is
+  // the broadcast entry: ecx_writestate(ctx, 0) transmits slavelist[0].state,
+  // so it MUST be set too (omitting it silently re-broadcasts SAFE_OP).
+  for (int i = 0; i <= ecx_context.slavecount; i++) {
     ecx_context.slavelist[i].state = EC_STATE_OPERATIONAL;
   }
   ecx_send_processdata(&ecx_context);
   ecx_receive_processdata(&ecx_context, EC_TIMEOUTRET);
   ecx_writestate(&ecx_context, 0);
 
-  // Wait for OP state
-  ecx_statecheck(&ecx_context, 0, EC_STATE_OPERATIONAL, EC_TIMEOUTSTATE);
-
-  for (int i = 1; i <= ecx_context.slavecount; i++) {
-    if (ecx_context.slavelist[i].state != EC_STATE_OPERATIONAL) {
-          RCLCPP_ERROR(rclcpp::get_logger("RASCLHardwareInterface"), "Slave %d did not reach OP state.", i);
-          return hardware_interface::CallbackReturn::ERROR;
+  bool op_ok = false;
+  for (int attempt = 0; attempt < 200 && !op_ok; ++attempt) {
+    pump_pdo(0x0000, 1);
+    op_ok = all_operational();
+  }
+  if (!op_ok) {
+    ecx_readstate(&ecx_context);
+    for (int i = 1; i <= ecx_context.slavecount; i++) {
+      RCLCPP_ERROR(
+        rclcpp::get_logger("RASCLHardwareInterface"),
+        "Slave %d did not reach OP state (AL state 0x%02x, AL status code 0x%04x).",
+        i, ecx_context.slavelist[i].state, ecx_context.slavelist[i].ALstatuscode);
     }
+    return hardware_interface::CallbackReturn::ERROR;
+  }
+  RCLCPP_INFO(
+    rclcpp::get_logger("RASCLHardwareInterface"),
+    "All slaves operational (WKC %d, expected %d). Enabling CiA402 drives via PDO...",
+    last_wkc, expected_wkc_);
+
+  refresh_targets();
+
+  // ── Pass 1: Enable ALL drives over the PDO controlword ──────────────────
+  pump_pdo(0x0000, 3);   // guarantee a rising edge for the fault-reset bit
+  pump_pdo(0x0080, 5);   // fault reset
+  pump_pdo(0x0006, 10);  // shutdown
+  pump_pdo(0x0007, 10);  // switch on
+  pump_pdo(0x000F, 20);  // enable operation
+
+  if (last_wkc != expected_wkc_) {
+    RCLCPP_WARN(
+      rclcpp::get_logger("RASCLHardwareInterface"),
+      "WKC %d != expected %d after drive enable - recovering OP state",
+      last_wkc, expected_wkc_);
+    if (!ensure_operational(0x000F)) {
+      RCLCPP_ERROR(rclcpp::get_logger("RASCLHardwareInterface"), "Could not recover OP state.");
+      return hardware_interface::CallbackReturn::ERROR;
+    }
+    pump_pdo(0x000F, 20);
   }
 
-  RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Enabling CiA402 drives...");
-
-  size_t num_joints = info_.joints.size();
-
-  // ── Pass 1: Enable ALL drives (fault reset + CiA402 state machine) ──────
-  for (size_t j = 0; j < num_joints; ++j) {
-    uint16_t slave = j + 1;
-    write_controlword(slave, 0x0080); // Fault reset
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    write_controlword(slave, 0x0006); // Shutdown
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    write_controlword(slave, 0x0007); // Switch On
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-    write_controlword(slave, 0x000F); // Enable Operation
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
-
-    uint16_t sw = read_statusword(slave);
-    if (!(sw & 0x04)) {
-      RCLCPP_ERROR(rclcpp::get_logger("RASCLHardwareInterface"), "Drive %d not enabled! SW: 0x%04X", slave, sw);
+  for (size_t j = 0; j < num_joints && j < 4; ++j) {
+    const uint8_t *inputs = ecx_context.slavelist[j + 1].inputs;
+    const uint16_t sw = (inputs != nullptr) ? read_u16(inputs) : 0;
+    if ((sw & 0x006F) != 0x0027) {
+      RCLCPP_ERROR(rclcpp::get_logger("RASCLHardwareInterface"), "Drive %zu not enabled! SW: 0x%04X", j + 1, sw);
       return hardware_interface::CallbackReturn::ERROR;
     }
   }
 
-  // ── Pump keepalive to stabilise all slaves in Operational ───────────────
-  for (int k = 0; k < 50; k++) {
-    ecx_send_processdata(&ecx_context);
-    ecx_receive_processdata(&ecx_context, EC_TIMEOUTRET);
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-  }
-
   // ── Pass 2: Set ALL drives to Factory Homing Mode (Mode 6) ──────────────
+  // Mailbox use is fine here: motors are stationary. Pump between rounds so
+  // the watchdog stays fed.
   for (size_t j = 0; j < num_joints; ++j) {
     uint16_t slave = j + 1;
-    
+
     if (slave == 4) {
       // Gripper has no limit switches; use Homing Method 35 (Current Position)
       int8_t homing_method = 35;
       ecx_SDOwrite(&ecx_context, slave, 0x6098, 0, FALSE, sizeof(homing_method), &homing_method, EC_TIMEOUTRXM);
-      std::this_thread::sleep_for(std::chrono::milliseconds(20));
     }
 
     int8_t mode = 6;
     ecx_SDOwrite(&ecx_context, slave, 0x6060, 0, FALSE, sizeof(mode), &mode, EC_TIMEOUTRXM);
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    pump_pdo(0x000F, 2);
   }
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
-  // ── Pass 3: Start Homing on all joints (0x001F) ──────────────────────────
+  // ── Pass 3+4: Start homing (rising edge on bit 4) and wait for attained ──
   RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Starting Factory Homing (Mode 6) on all joints...");
-  for (size_t j = 0; j < num_joints; ++j) {
-    write_controlword(j + 1, 0x001F);
-  }
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
-  // ── Pass 4: Wait for ALL joints to attain Home (Bit 12 of Statusword) ──
   std::vector<bool> homed(num_joints, false);
   int timeout = 0;
   bool all_done = false;
 
   while (!all_done && timeout++ < 1500) { // 30 second timeout
-    ecx_send_processdata(&ecx_context);
-    ecx_receive_processdata(&ecx_context, EC_TIMEOUTRET);
+    pump_pdo(0x001F, 1);
 
     all_done = true;
     for (size_t j = 0; j < num_joints; ++j) {
@@ -367,7 +442,7 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_activate(
         all_done = false;
       }
     }
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
 
   if (!all_done) {
@@ -379,57 +454,88 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_activate(
     }
   }
 
-  // ── Pass 5: Stop Homing on ALL joints (Controlword 0x000F) ──────────────
-  for (size_t j = 0; j < num_joints; ++j) {
-    write_controlword(j + 1, 0x000F);
-  }
-  std::this_thread::sleep_for(std::chrono::milliseconds(100));
-
+  // ── Pass 5: Stop Homing on ALL joints ────────────────────────────────────
+  pump_pdo(0x000F, 10);
   RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Arm joints successfully homed to factory zero!");
 
-  // ── Pass 6: Switch ALL drives to Mode 1 (Profile Position) ───────────────────────
+  // Homing moved the joints: re-anchor the streamed targets to the new
+  // actual positions before any further state transitions.
+  refresh_targets();
+
+  // ── Pass 6: Switch ALL drives to CSP (Cyclic Synchronous Position, Mode 8) ──
+  // WP3 requires CSP mode, and it also removes the crash source: targets
+  // stream over the cyclic RxPDO, so the mailbox is never used while motors
+  // move (EMI-corrupted mailbox replies segfault SOEM in ecx_mbxreceive).
+  pump_pdo(0x0006, 10);  // leave the enabled homing state
+
   for (size_t j = 0; j < num_joints; ++j) {
-    uint16_t slave = j + 1;
-    
-    // Reset controlword state machine to cleanly transition from homing.
-    write_controlword(slave, 0x0006); // Shutdown
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    
-    uint8_t interp_time_value = 16; 
-    int8_t interp_time_index = -3; // 10^-3 seconds = ms
+    const uint16_t slave = j + 1;
+
+    uint8_t interp_time_value = 10;  // matches the 10 ms CSP streaming cycle
+    int8_t interp_time_index = -3;   // 10^-3 seconds = ms
     ecx_SDOwrite(&ecx_context, slave, 0x60C2, 1, FALSE, sizeof(interp_time_value), &interp_time_value, EC_TIMEOUTRXM);
     ecx_SDOwrite(&ecx_context, slave, 0x60C2, 2, FALSE, sizeof(interp_time_index), &interp_time_index, EC_TIMEOUTRXM);
 
-    int8_t mode1 = 1; // Profile Position Mode
-    ecx_SDOwrite(&ecx_context, slave, 0x6060, 0, FALSE, sizeof(mode1), &mode1, EC_TIMEOUTRXM);
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    if (slave == 4) {
+      // The gripper grasps by pushing against the cube: the position error
+      // grows on purpose, so widen the following-error window to keep the
+      // drive from faulting out in CSP.
+      uint32_t following_error_window = 4000000U;
+      ecx_SDOwrite(&ecx_context, slave, 0x6065, 0, FALSE, sizeof(following_error_window), &following_error_window, EC_TIMEOUTRXM);
+    }
 
-    // Kept low: high accel current spikes generate EMI that corrupts the
-    // EtherCAT mailbox (observed as SOEM segfaults when commanding slave 3).
-    uint32_t profile_velocity = (slave == 4) ? 10000U : 150000U;
-    uint32_t profile_acceleration = (slave == 4) ? 20000U : 200000U;
-    uint32_t profile_deceleration = profile_acceleration;
-    ecx_SDOwrite(
-      &ecx_context, slave, 0x6081, 0, FALSE, sizeof(profile_velocity),
-      &profile_velocity, EC_TIMEOUTRXM);
-    ecx_SDOwrite(
-      &ecx_context, slave, 0x6083, 0, FALSE, sizeof(profile_acceleration),
-      &profile_acceleration, EC_TIMEOUTRXM);
-    ecx_SDOwrite(
-      &ecx_context, slave, 0x6084, 0, FALSE, sizeof(profile_deceleration),
-      &profile_deceleration, EC_TIMEOUTRXM);
+    int8_t mode = 8;  // Cyclic Synchronous Position
+    ecx_SDOwrite(&ecx_context, slave, 0x6060, 0, FALSE, sizeof(mode), &mode, EC_TIMEOUTRXM);
 
-    write_controlword(slave, 0x0007); // Switch On
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
-    write_controlword(slave, 0x000F); // Enable Operation
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    
-    hw_position_commands_[j] = (read_actual_position(slave) / counts_per_rev_[j] * 2.0 * M_PI) + home_offsets_[j];
+    int8_t displayed_mode = 0;
+    int os = sizeof(displayed_mode);
+    ecx_SDOread(&ecx_context, slave, 0x6061, 0, FALSE, &os, &displayed_mode, EC_TIMEOUTRXM);
+    if (displayed_mode != 8) {
+      RCLCPP_ERROR(
+        rclcpp::get_logger("RASCLHardwareInterface"),
+        "Slave %zu did not enter CSP mode (0x6061 reports %d)", j + 1, displayed_mode);
+      return hardware_interface::CallbackReturn::ERROR;
+    }
+
+    // Feed the sync-manager watchdog between the per-slave mailbox rounds.
+    pump_pdo(0x0006, 2);
+  }
+
+  // Re-enable the drives over the PDO with target == actual position.
+  pump_pdo(0x0007, 10);  // Switch On
+  pump_pdo(0x000F, 20);  // Enable Operation
+
+  if (last_wkc != expected_wkc_) {
+    RCLCPP_WARN(
+      rclcpp::get_logger("RASCLHardwareInterface"),
+      "WKC %d != expected %d after CSP enable - recovering OP state",
+      last_wkc, expected_wkc_);
+    if (!ensure_operational(0x000F)) {
+      RCLCPP_ERROR(rclcpp::get_logger("RASCLHardwareInterface"), "Could not recover OP state.");
+      return hardware_interface::CallbackReturn::ERROR;
+    }
+    pump_pdo(0x000F, 20);
+  }
+
+  for (size_t j = 0; j < num_joints && j < 4; ++j) {
+    const uint8_t *inputs = ecx_context.slavelist[j + 1].inputs;
+    const uint16_t statusword = (inputs != nullptr) ? read_u16(inputs) : 0;
+    if ((statusword & 0x006F) != 0x0027) {
+      RCLCPP_ERROR(
+        rclcpp::get_logger("RASCLHardwareInterface"),
+        "Slave %zu did not reach Operation Enabled in CSP (statusword 0x%04x)",
+        j + 1, statusword);
+      return hardware_interface::CallbackReturn::ERROR;
+    }
+    hw_position_commands_[j] =
+      (last_target_counts_[j] / counts_per_rev_[j]) * 2.0 * M_PI + home_offsets_[j];
     hw_position_states_[j] = hw_position_commands_[j];
-    RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Slave %d ready in Profile Position Mode. Initial pos: %f rad", slave, current_pos_[slave-1].load());
-    
     current_pos_[j].store(hw_position_states_[j]);
     target_pos_[j].store(hw_position_commands_[j]);
+    RCLCPP_INFO(
+      rclcpp::get_logger("RASCLHardwareInterface"),
+      "Slave %zu ready in CSP mode (WKC %d). Initial pos: %f rad",
+      j + 1, last_wkc, hw_position_states_[j]);
   }
 
   stop_sdo_thread_.store(false);
@@ -454,10 +560,20 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_deactivate(
       sdo_thread_.join();
   }
 
-  if (!use_fake_hardware_) {
-  // Shutdown drives
-  for (size_t j = 0; j < info_.joints.size(); ++j) {
-    write_controlword(j + 1, 0x0006);
+  if (!use_fake_hardware_ && ethercat_initialized_) {
+  // Shutdown drives over the PDO: a deactivate can interrupt a motion, and
+  // mailbox traffic while motors move is what crashes SOEM.
+  for (int k = 0; k < 10; ++k) {
+    for (size_t j = 0; j < info_.joints.size() && j < 4; ++j) {
+      uint8_t *outputs = ecx_context.slavelist[j + 1].outputs;
+      if (outputs != nullptr) {
+        write_u16(outputs + rx_controlword_offset_[j], 0x0006);
+        write_i32(outputs + rx_target_position_offset_[j], last_target_counts_[j]);
+      }
+    }
+    ecx_send_processdata(&ecx_context);
+    ecx_receive_processdata(&ecx_context, EC_TIMEOUTRET);
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
   }
 
@@ -508,32 +624,26 @@ hardware_interface::return_type RASCLHardwareInterface::write(
   return hardware_interface::return_type::OK;
 }
 
+// Cyclic CSP streaming loop: target positions go out via the RxPDO and actual
+// positions come back via the TxPDO every cycle. The SDO mailbox is never
+// touched here — EMI from moving motors corrupts mailbox replies, and SOEM
+// segfaults on a corrupted reply (ecx_mbxreceive/ecx_FPRD).
 void RASCLHardwareInterface::sdo_worker()
 {
   const size_t n = 4;
-  int32_t last_sdo_target[4] = {
-    std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::min(),
-    std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::min()};
-  int32_t candidate_target[4] = {
-    std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::min(),
-    std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::min()};
-  std::chrono::steady_clock::time_point candidate_since[4] = {
-    std::chrono::steady_clock::time_point::min(),
-    std::chrono::steady_clock::time_point::min(),
-    std::chrono::steady_clock::time_point::min(),
-    std::chrono::steady_clock::time_point::min()};
-  std::chrono::steady_clock::time_point next_sdo_time =
-    std::chrono::steady_clock::time_point::min();
-  size_t sdo_cursor = 0;
-  bool clear_trigger[4] = {false, false, false, false};
-  // Do not touch the mailbox right after starting a motion: the acceleration
-  // current spike causes EMI that corrupts mailbox replies (SOEM segfaults).
-  std::chrono::steady_clock::time_point clear_not_before[4] = {
-    std::chrono::steady_clock::time_point::min(),
-    std::chrono::steady_clock::time_point::min(),
-    std::chrono::steady_clock::time_point::min(),
-    std::chrono::steady_clock::time_point::min()};
-  uint32_t status_log_cycles[4] = {0, 0, 0, 0};
+  // CSP has no profile generator in the drive: it follows the streamed target
+  // directly. The per-cycle slew limit keeps a command discontinuity (bug,
+  // controller restart) from being executed as a violent jump. Values are
+  // radians per 10 ms cycle; the gripper needs a fast lane for its large
+  // stall-grasp strokes.
+  const double max_step_rad[4] = {0.05, 0.05, 0.05, 5.0};
+  double last_target_rad[4];
+  for (size_t idx = 0; idx < n; ++idx) {
+    last_target_rad[idx] =
+      (last_target_counts_[idx] / counts_per_rev_[idx]) * 2.0 * M_PI + home_offsets_[idx];
+  }
+  uint32_t fault_log_cycles[4] = {0, 0, 0, 0};
+  uint32_t wkc_bad_streak = 0;
 
   while (!stop_sdo_thread_.load()) {
     if (!ethercat_initialized_) {
@@ -541,82 +651,50 @@ void RASCLHardwareInterface::sdo_worker()
       continue;
     }
 
-    const auto now = std::chrono::steady_clock::now();
-    bool sdo_sent = false;
-    for (size_t offset = 0; offset < n; ++offset) {
-      const size_t idx = (sdo_cursor + offset) % n;
-      if (clear_trigger[idx]) {
-        if (now < clear_not_before[idx]) {
-          continue;  // wait out the post-motion EMI window
-        }
-        uint16_t clear = 0x000F;
-        const int clear_result = ecx_SDOwrite(
-          &ecx_context, static_cast<uint16_t>(idx + 1), 0x6040, 0, FALSE,
-          sizeof(clear), &clear, EC_TIMEOUTRXM);
-        if (clear_result > 0) {
-          clear_trigger[idx] = false;
-        } else {
-          RCLCPP_ERROR(
-            rclcpp::get_logger("RASCLHardwareInterface"),
-            "Slave %zu failed to clear profile-position trigger (result %d)",
-            idx + 1, clear_result);
-        }
-        continue;
+    for (size_t idx = 0; idx < n; ++idx) {
+      double command = target_pos_[idx].load();
+      if (std::isnan(command)) {
+        command = last_target_rad[idx];
       }
-      double safe_cmd = target_pos_[idx].load();
-      if (!std::isnan(safe_cmd)) {
-        safe_cmd = std::clamp(safe_cmd, limit_min_[idx], limit_max_[idx]);
-        const double motor_rad = safe_cmd - home_offsets_[idx];
-        const int32_t target_counts = static_cast<int32_t>(
-          (motor_rad / (2.0 * M_PI)) * counts_per_rev_[idx]);
+      command = std::clamp(command, limit_min_[idx], limit_max_[idx]);
+      const double step = std::clamp(
+        command - last_target_rad[idx], -max_step_rad[idx], max_step_rad[idx]);
+      last_target_rad[idx] += step;
+      last_target_counts_[idx] = static_cast<int32_t>(
+        ((last_target_rad[idx] - home_offsets_[idx]) / (2.0 * M_PI)) * counts_per_rev_[idx]);
 
-        if (target_counts != candidate_target[idx]) {
-          candidate_target[idx] = target_counts;
-          candidate_since[idx] = now;
-          continue;
-        }
-        if (now - candidate_since[idx] < std::chrono::milliseconds(100)) {
-          continue;
-        }
-
-        if (!sdo_sent && now >= next_sdo_time && target_counts != last_sdo_target[idx]) {
-          int32_t sdo_target = target_counts;
-          const int target_result = ecx_SDOwrite(
-            &ecx_context, static_cast<uint16_t>(idx + 1), 0x607A, 0, FALSE,
-            sizeof(sdo_target), &sdo_target, EC_TIMEOUTRXM);
-          uint16_t trigger = 0x003F;
-          const int trigger_result = ecx_SDOwrite(
-            &ecx_context, static_cast<uint16_t>(idx + 1), 0x6040, 0, FALSE,
-            sizeof(trigger), &trigger, EC_TIMEOUTRXM);
-          sdo_sent = true;
-          next_sdo_time = now + std::chrono::milliseconds(100);
-          sdo_cursor = (idx + 1) % n;
-          if (target_result > 0 && trigger_result > 0) {
-            last_sdo_target[idx] = target_counts;
-            clear_trigger[idx] = true;
-            clear_not_before[idx] = now + std::chrono::milliseconds(500);
-            RCLCPP_INFO(
-              rclcpp::get_logger("RASCLHardwareInterface"),
-              "Slave %zu accepted SDO motion target %d counts", idx + 1, target_counts);
-          } else {
-            RCLCPP_ERROR(
-              rclcpp::get_logger("RASCLHardwareInterface"),
-              "Slave %zu motion SDO failed: target=%d result=%d trigger=%d",
-              idx + 1, target_counts, target_result, trigger_result);
-          }
-        }
+      uint8_t *outputs = ecx_context.slavelist[idx + 1].outputs;
+      if (outputs != nullptr) {
+        write_u16(outputs + rx_controlword_offset_[idx], 0x000F);
+        write_i32(outputs + rx_target_position_offset_[idx], last_target_counts_[idx]);
       }
     }
 
-    int wkc = 1;
-    if (!sdo_sent) {
-      ecx_send_processdata(&ecx_context);
-      wkc = ecx_receive_processdata(&ecx_context, EC_TIMEOUTRET);
+    ecx_send_processdata(&ecx_context);
+    const int wkc = ecx_receive_processdata(&ecx_context, EC_TIMEOUTRET);
+    if (wkc < expected_wkc_) {
+      if ((++wkc_bad_streak % 100) == 1) {
+        RCLCPP_WARN(
+          rclcpp::get_logger("RASCLHardwareInterface"),
+          "EtherCAT WKC %d below expected %d - slave left OP state? Recovering.",
+          wkc, expected_wkc_);
+      }
+      // Re-request OP via the AL-control registers: these are plain register
+      // datagrams (no mailbox), so this is safe even while motors are moving.
+      if ((wkc_bad_streak % 100) == 25) {
+        ecx_readstate(&ecx_context);
+        for (int i = 0; i <= ecx_context.slavecount; i++) {
+          ecx_context.slavelist[i].state = EC_STATE_OPERATIONAL;
+        }
+        ecx_writestate(&ecx_context, 0);
+      }
+    } else {
+      wkc_bad_streak = 0;
     }
-    if (!sdo_sent && wkc <= 0) {
-      RCLCPP_WARN(
-        rclcpp::get_logger("RASCLHardwareInterface"),
-        "EtherCAT process-data exchange returned WKC %d", wkc);
+    if (wkc <= 0) {
+      // Inputs are stale after a failed exchange; skip the state update.
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+      continue;
     }
 
     for (size_t idx = 0; idx < n; ++idx) {
@@ -625,29 +703,17 @@ void RASCLHardwareInterface::sdo_worker()
         continue;
       }
       const uint16_t statusword = read_u16(inputs);
-      if ((++status_log_cycles[idx] % 100) == 1 || (statusword & 0x0008) != 0) {
-        RCLCPP_INFO(
+      if ((statusword & 0x0008) != 0 && (++fault_log_cycles[idx] % 100) == 1) {
+        RCLCPP_ERROR(
           rclcpp::get_logger("RASCLHardwareInterface"),
-          "Slave %zu statusword=0x%04x setpoint_ack=%s fault=%s",
-          idx + 1, statusword, (statusword & 0x1000) ? "yes" : "no",
-          (statusword & 0x0008) ? "yes" : "no");
-      }
-    }
-
-    for (size_t idx = 0; idx < n; ++idx) {
-      const uint8_t *inputs = ecx_context.slavelist[idx + 1].inputs;
-      if (inputs == nullptr) {
-        continue;
+          "Slave %zu FAULT (statusword 0x%04x)", idx + 1, statusword);
       }
       const int32_t raw_pos = read_i32(inputs + tx_actual_position_offset_[idx]);
-      const double pos_rad =
-        (raw_pos / counts_per_rev_[idx]) * 2.0 * M_PI + home_offsets_[idx];
-      current_pos_[idx].store(pos_rad);
+      current_pos_[idx].store(
+        (raw_pos / counts_per_rev_[idx]) * 2.0 * M_PI + home_offsets_[idx]);
     }
 
-    // 50 ms keeps EtherCAT frame rate low; USB/IP transports (WSL2) drop
-    // frames under load and SOEM does not survive a corrupted exchange.
-    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
 }
 

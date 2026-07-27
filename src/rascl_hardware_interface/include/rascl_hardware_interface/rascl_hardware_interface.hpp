@@ -135,6 +135,13 @@ private:
   uint32_t rx_target_position_offset_[4] = {2, 2, 2, 2};
   uint32_t tx_actual_position_offset_[4] = {4, 4, 4, 4};
 
+  /// Last target (encoder counts) streamed to each drive's RxPDO in CSP mode.
+  int32_t last_target_counts_[4] = {0, 0, 0, 0};
+
+  /// Expected process-data working counter; a lower value means a slave has
+  /// silently fallen back to SAFE_OP and is rejecting our outputs.
+  int expected_wkc_ = 0;
+
   /**
    * @brief Writes a 16-bit controlword to a specific slave via SDO.
    * @param slave The slave index (1-based).
