@@ -7,38 +7,35 @@ wp3_tsk1:
 wp3_tsk2:
   ros__parameters:
     urdf_path: /root/ws/install/rascl_description/share/rascl_description/urdf/rasclOnlyBaseShoulder.urdf
-    # Drop-off XY position. The pickup/placement height is fixed below.
-    # Proven reachable drop-off pose from the measured q=(0.5, 0.7, -0.06) example.
+    # Drop-off XY position (plate frame, metres). The pickup/placement height
+    # is fixed below.
     goal_x: -0.12
     goal_y: 0.185
-    # Goal messages provide XY only. This is the measured fork pickup plane.
-    pickup_z: -0.06
-    # Small vertical lift keeps the arm on the measured, non-folded posture branch.
+    # Vertical clearance for approach/retreat, executed via the URDF jacobian
+    # (relative moves only -- the URDF is not trusted for absolute positions).
     approach_height: 0.02
-    # Physical tool position minus raw URDF FK position at arm joint zero.
-    # Measured: raw=(0.250, 0.037, 0.0434)m, physical=(0.000, 0.185, 0.270)m.
-    world_offset_x: -0.25
-    world_offset_y: 0.148
-    world_offset_z: 0.2266
-    # Fork contact point relative to the calibrated gripper-base position.
-    tool_offset_x: 0.0
-    tool_offset_y: 0.0
-    tool_offset_z: -0.1856
-    # XY calibration from measured poses:
-    # [0, 0.7, -0.06] -> (0, 0.240), [0.5, 0.7, -0.06] -> (-0.120, 0.185).
-    xy_transform_xx: 0.0
-    xy_transform_xy: -1.908
-    xy_transform_yx: -0.503
-    xy_transform_yy: -1.154
+    # Empirical polar calibration, fitted 2026-07-28 by tools/fit_polar.py from
+    # calib_points.csv (6 points, XY RMS 9.2 mm). Height is inherited from the
+    # posture table (all postures collected at physical cube height), so no
+    # model z is involved. See polar.py for the model.
+    polar_origin_x: -0.0397
+    polar_origin_y: -0.0441
+    polar_azimuth_offset: 1.309697   # rad (+75.04 deg)
+    polar_tangential: 0.025
+    # Posture table: radius (m) -> (q2, q3), single consistent branch only.
+    # The alternative-branch posture (q2=0.6889, q3=-0.22, r=0.234) is
+    # intentionally excluded.
+    polar_table_radius: [0.1792, 0.2440, 0.2945, 0.3036]
+    polar_table_q2: [0.6488, 0.6488, 0.7000, 0.7200]
+    polar_table_q3: [-0.82, -0.44, -0.11, -0.05]
     motion_duration: 8.0
     gripper_action_duration: 2.0
-    # Relative shaft rotation for cube pickup. Change the sign if this
-    # direction opens instead of closing the claw.
-    # Intentional gripper command: 200 rad. Higher values select different motor behavior.
+    # Relative shaft rotation for cube pickup: positive closes the claw.
+    # Stall-grasp: the drive stalls on the cube on purpose; measured full
+    # stroke ~500 rad, grip-to-release ~110 rad, ready opening = grip - 140.
     gripper_close_delta: 200.0
-    minimum_feasible_radius: 0.10
-    maximum_feasible_radius: 0.25
-    # Workspace is the half-circle from +Y toward -X.
-    minimum_shoulder_angle: 0.0
-    maximum_shoulder_angle: 3.14159265359
+    # Feasible annulus = calibrated posture-table range (documentation; the
+    # node enforces it via the polar table itself).
+    minimum_feasible_radius: 0.1792
+    maximum_feasible_radius: 0.3036
     trajectory_action: /rascl_arm_controller/follow_joint_trajectory

@@ -9,6 +9,7 @@ Commands at the prompt:
     2 -0.02     move joint 2 (upperarm) by -0.02 rad
     3 0.1       move joint 3 (lowerarm) by +0.1 rad
     g Q1 Q2 Q3  go to absolute arm position (slow)
+    c 200       move gripper shaft by +200 rad (close); c -200 opens
     z           go to zero pose (slow)
     s           show current /joint_states and the last commanded target
     r           record: print current state as a calibration CSV line
@@ -61,11 +62,12 @@ class Jog(Node):
         while time.time() < end:
             rclpy.spin_once(self, timeout_sec=0.05)
 
-    def send(self, target, duration):
+    def send(self, target, duration, gripper=None):
         goal = FollowJointTrajectory.Goal()
         goal.trajectory.joint_names = list(ARM_JOINTS) + [GRIPPER_JOINT]
         pt = JointTrajectoryPoint()
-        pt.positions = [float(v) for v in target] + [float(self.gripper)]
+        grip = self.gripper if gripper is None else gripper
+        pt.positions = [float(v) for v in target] + [float(grip)]
         pt.time_from_start.sec = int(duration)
         pt.time_from_start.nanosec = int((duration % 1.0) * 1e9)
         goal.trajectory.points.append(pt)
@@ -153,6 +155,22 @@ def main():
             print(f'  moving to {dest} over {duration:.1f}s ...')
             if node.send(dest, duration):
                 target = list(dest)
+                print('  done')
+        elif cmd == 'c':
+            if len(parts) != 2:
+                print('  usage: c <delta_rad>  (e.g. c 200 to close, c -200 to open)')
+                continue
+            try:
+                delta = float(parts[1])
+            except ValueError:
+                print('  delta must be a number')
+                continue
+            node.refresh()
+            grip_target = node.gripper + delta
+            duration = max(2.0, abs(delta) / 80.0)
+            print(f'  gripper {node.gripper:+.1f} -> {grip_target:+.1f} rad '
+                  f'over {duration:.1f}s ...')
+            if node.send(target, duration, gripper=grip_target):
                 print('  done')
         elif cmd in ('1', '2', '3'):
             if len(parts) != 2:

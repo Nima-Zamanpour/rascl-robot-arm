@@ -16,9 +16,11 @@ RUN apt-get update && \
   rm -rf /var/lib/apt/lists/*
 RUN python3 -m pip install --break-system-packages pysoem
 
-# Pinocchio provides URDF-based FK, Jacobians, and numerical IK.
-RUN python3 -m pip install --no-cache-dir --break-system-packages --ignore-installed pin \
-  && python3 -c "import pinocchio; print('Pinocchio import OK')"
+# Pinocchio provides URDF-based FK, Jacobians, and numerical IK. scipy is
+# pip-installed alongside so its version matches the pip numpy (the apt scipy
+# breaks against it); the calibration fitting tool needs scipy.optimize.
+RUN python3 -m pip install --no-cache-dir --break-system-packages --ignore-installed pin scipy \
+  && python3 -c "import pinocchio, scipy.optimize; print('Pinocchio + scipy import OK')"
 
 # Install python dependencies
 RUN python3 -m pip install --no-cache-dir --break-system-packages \

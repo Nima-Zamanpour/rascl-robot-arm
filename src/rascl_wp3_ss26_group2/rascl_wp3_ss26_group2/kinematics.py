@@ -31,6 +31,15 @@ class RobotKinematics:
 
     The full URDF is loaded so all fixed offsets and geometry remain authoritative,
     but the numerical solve changes only the three arm joints.
+
+    Calibration model (parameters produced by tools/fit_calibration.py):
+
+    * ``tool_offset`` is the fork contact point expressed in the BODY frame of
+      ``tool_frame`` -- it rotates with the arm. A world-frame constant cannot
+      model the fork lever: the fork tip sweeps a larger arc than gripper_base.
+    * ``xy_transform`` (a plane rotation) and ``world_offset`` x/y map URDF
+      world XY into the box-plate frame: ``xy_plate = R @ xy_urdf + t``.
+    * ``world_offset`` z is a plain vertical shift: ``z_plate = z_urdf + tz``.
     """
 
     def __init__(
@@ -63,12 +72,6 @@ class RobotKinematics:
         if transform_values.shape != (4,):
             raise ValueError('xy_transform must contain four values')
         self.xy_transform = transform_values.reshape(2, 2)
-        zero_q = pin.neutral(self.model)
-        pin.framesForwardKinematics(self.model, self.data, zero_q)
-        self.xy_origin = (
-            self.data.oMf[self.tool_frame_id].translation[:2].copy()
-            + self.world_offset[:2]
-        )
         self.lower = np.array(
             [self.model.lowerPositionLimit[idx] for idx in self.arm_q_indices], dtype=float
         )
@@ -91,12 +94,12 @@ class RobotKinematics:
     def forward_position(self, arm_joints: Iterable[float]) -> np.ndarray:
         q = self.full_configuration(arm_joints)
         pin.framesForwardKinematics(self.model, self.data, q)
-        position = (
-            self.data.oMf[self.tool_frame_id].translation.copy()
-            + self.world_offset
-            + self.tool_offset
-        )
-        position[:2] = self.xy_origin + self.xy_transform @ (position[:2] - self.xy_origin)
+        placement = self.data.oMf[self.tool_frame_id]
+        # Body-frame tool offset: the fork tip rotates with the gripper.
+        tool_urdf = placement.rotation @ self.tool_offset + placement.translation
+        position = np.empty(3)
+        position[:2] = self.xy_transform @ tool_urdf[:2] + self.world_offset[:2]
+        position[2] = tool_urdf[2] + self.world_offset[2]
         return position
 
     def jacobian_position(self, arm_joints: Iterable[float]) -> np.ndarray:
@@ -106,7 +109,10 @@ class RobotKinematics:
         jacobian = pin.computeFrameJacobian(
             self.model, self.data, q, self.tool_frame_id, pin.ReferenceFrame.LOCAL_WORLD_ALIGNED
         )
-        arm_jacobian = jacobian[:3, :][:, list(self.arm_v_indices)]
+        # Velocity of the offset point: v = v_frame + omega x (R @ tool_offset).
+        lever = self.data.oMf[self.tool_frame_id].rotation @ self.tool_offset
+        point_jacobian = jacobian[:3, :] - pin.skew(lever) @ jacobian[3:, :]
+        arm_jacobian = point_jacobian[:, list(self.arm_v_indices)]
         arm_jacobian[:2, :] = self.xy_transform @ arm_jacobian[:2, :]
         return arm_jacobian
 
