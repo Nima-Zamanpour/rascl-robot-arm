@@ -4,18 +4,28 @@ CONTAINER_NAME=${CONTAINER_NAME:-$IMAGE_NAME}
 
 set -e
 
+# Succeeds if the image is missing, or was built before the last Dockerfile edit.
+# A plain (cached) build is cheap when the Dockerfile content did not actually
+# change, so triggering on the timestamp is safe.
+image_is_stale() {
+  local created image_time dockerfile_time
+  created=$(docker image inspect -f '{{.Created}}' "$IMAGE_NAME" 2>/dev/null) || return 0
+  image_time=$(date -d "$created" +%s 2>/dev/null) || return 0
+  dockerfile_time=$(stat -c %Y Dockerfile 2>/dev/null) || return 1
+  [ "$dockerfile_time" -gt "$image_time" ]
+}
+
 # Check if the container is already running
 if ${NO_ATTACH:-false} || ! docker ps --format "{{.Names}}" | grep -q "$CONTAINER_NAME"; then
   if ${REBUILD:-false}; then
     echo "Rebuilding Container without cache"
     docker buildx build --network host --no-cache -t $IMAGE_NAME .
-  elif ${SOFT_REBUILD:-false} || ! docker image inspect "$IMAGE_NAME" >/dev/null 2>&1; then
-    echo "Building Container"
+  elif ${SOFT_REBUILD:-false} || image_is_stale; then
+    echo "Building Container (image is missing or older than the Dockerfile)"
     docker buildx build --network host -t $IMAGE_NAME .
   else
-    echo "Container build has been skipped since an image already exists."
-    echo "If the container has been changed, you may want to rebuild it"
-    echo "by passing the environment variable REBUILD=true."
+    echo "Container build has been skipped since the image is up to date."
+    echo "To force a full rebuild without cache, pass REBUILD=true."
   fi
   echo "Starting Container ..."
   mkdir -p .devcontainer/

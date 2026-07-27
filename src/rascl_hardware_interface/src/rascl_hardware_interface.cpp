@@ -348,7 +348,15 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_activate(
     for (size_t j = 0; j < num_joints; ++j) {
       if (homed[j]) continue;
 
-      uint16_t sw = read_statusword(j + 1);
+      // Read the statusword from cyclic process data, NOT via SDO: motors are
+      // moving during homing, and EMI-corrupted mailbox replies crash SOEM
+      // (segfault in ecx_mbxreceive/ecx_FPRD). PDO reads are safe.
+      const uint8_t * inputs = ecx_context.slavelist[j + 1].inputs;
+      if (inputs == nullptr) {
+        all_done = false;
+        continue;
+      }
+      const uint16_t sw = read_u16(inputs);
       if (sw & 0x1000) { // Homing Attained
         RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Slave %zu: Homing Attained!", j + 1);
         homed[j] = true;
@@ -396,8 +404,10 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_activate(
     ecx_SDOwrite(&ecx_context, slave, 0x6060, 0, FALSE, sizeof(mode1), &mode1, EC_TIMEOUTRXM);
     std::this_thread::sleep_for(std::chrono::milliseconds(20));
 
-    uint32_t profile_velocity = (slave == 4) ? 10000U : 500000U;
-    uint32_t profile_acceleration = (slave == 4) ? 20000U : 1000000U;
+    // Kept low: high accel current spikes generate EMI that corrupts the
+    // EtherCAT mailbox (observed as SOEM segfaults when commanding slave 3).
+    uint32_t profile_velocity = (slave == 4) ? 10000U : 150000U;
+    uint32_t profile_acceleration = (slave == 4) ? 20000U : 200000U;
     uint32_t profile_deceleration = profile_acceleration;
     ecx_SDOwrite(
       &ecx_context, slave, 0x6081, 0, FALSE, sizeof(profile_velocity),
@@ -516,6 +526,13 @@ void RASCLHardwareInterface::sdo_worker()
     std::chrono::steady_clock::time_point::min();
   size_t sdo_cursor = 0;
   bool clear_trigger[4] = {false, false, false, false};
+  // Do not touch the mailbox right after starting a motion: the acceleration
+  // current spike causes EMI that corrupts mailbox replies (SOEM segfaults).
+  std::chrono::steady_clock::time_point clear_not_before[4] = {
+    std::chrono::steady_clock::time_point::min(),
+    std::chrono::steady_clock::time_point::min(),
+    std::chrono::steady_clock::time_point::min(),
+    std::chrono::steady_clock::time_point::min()};
   uint32_t status_log_cycles[4] = {0, 0, 0, 0};
 
   while (!stop_sdo_thread_.load()) {
@@ -529,6 +546,9 @@ void RASCLHardwareInterface::sdo_worker()
     for (size_t offset = 0; offset < n; ++offset) {
       const size_t idx = (sdo_cursor + offset) % n;
       if (clear_trigger[idx]) {
+        if (now < clear_not_before[idx]) {
+          continue;  // wait out the post-motion EMI window
+        }
         uint16_t clear = 0x000F;
         const int clear_result = ecx_SDOwrite(
           &ecx_context, static_cast<uint16_t>(idx + 1), 0x6040, 0, FALSE,
@@ -574,6 +594,7 @@ void RASCLHardwareInterface::sdo_worker()
           if (target_result > 0 && trigger_result > 0) {
             last_sdo_target[idx] = target_counts;
             clear_trigger[idx] = true;
+            clear_not_before[idx] = now + std::chrono::milliseconds(500);
             RCLCPP_INFO(
               rclcpp::get_logger("RASCLHardwareInterface"),
               "Slave %zu accepted SDO motion target %d counts", idx + 1, target_counts);
@@ -624,7 +645,9 @@ void RASCLHardwareInterface::sdo_worker()
       current_pos_[idx].store(pos_rad);
     }
 
-    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    // 50 ms keeps EtherCAT frame rate low; USB/IP transports (WSL2) drop
+    // frames under load and SOEM does not survive a corrupted exchange.
+    std::this_thread::sleep_for(std::chrono::milliseconds(50));
   }
 }
 

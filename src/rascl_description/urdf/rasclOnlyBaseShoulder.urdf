@@ -229,7 +229,7 @@
     <hardware>
       <plugin>rascl_hardware_interface/RASCLHardwareInterface</plugin>
       <param name="use_fake_hardware">false</param><!-- set to false to connect to real hardware via SOEM -->
-      <param name="adapter">enp2s0</param><!-- interface name of ethernet usb dongle, standard en0, can be obtained with terminal command 'ifconfig' -->
+      <param name="adapter">enx3c18a0256def</param><!-- interface name of ethernet usb dongle, standard en0, can be obtained with terminal command 'ifconfig' -->
     </hardware>
 
     <joint name="shoulder_joint">
