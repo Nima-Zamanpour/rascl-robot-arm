@@ -25,4 +25,8 @@ rascl_arm_controller:
       shoulder_joint: { goal: 0.05 }
       upperarm_joint: { goal: 0.05 }
       lowerarm_joint: { goal: 0.05 }
-      gripper_shaft_joint: { goal: 1.0 }
+      # Stall-grasp: the gripper is COMMANDED past the cube on purpose and
+      # never reaches its goal position while holding one. Any finite goal
+      # tolerance here makes every arm trajectory after a successful grasp
+      # abort with GOAL_TOLERANCE_VIOLATED.
+      gripper_shaft_joint: { goal: 1000.0 }

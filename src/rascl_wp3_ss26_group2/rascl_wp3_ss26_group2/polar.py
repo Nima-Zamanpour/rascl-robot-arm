@@ -40,10 +40,17 @@ class PolarPlane:
         table_q3,
         q1_min: float = -1.97,
         q1_max: float = 1.95,
+        shoulder_scale: float = 1.0,
     ):
         self.origin = np.array([origin_x, origin_y], dtype=float)
         self.azimuth_offset = float(azimuth_offset)
         self.tangential = float(tangential)
+        # Physical shoulder rotation per software radian. The shoulder drive
+        # is configured with the same counts_per_rev as the other joints but
+        # its transmission differs by exactly 5:4 (fitted 1.25024 on
+        # 2026-07-28, RMS 1.9 mm vs 9.5 mm without it), so azimuth =
+        # shoulder_scale * q1 + azimuth_offset.
+        self.shoulder_scale = float(shoulder_scale)
         radii = np.asarray(table_radius, dtype=float)
         if len(radii) < 2:
             raise ValueError('posture table needs at least two entries')
@@ -86,7 +93,7 @@ class PolarPlane:
             return None
         radius = float(np.clip(radius, self.radius_min, self.radius_max))
         azimuth = math.atan2(delta[1], delta[0]) - math.atan2(self.tangential, radius)
-        q1 = self._wrap(azimuth - self.azimuth_offset)
+        q1 = self._wrap(azimuth - self.azimuth_offset) / self.shoulder_scale
         if not (self.q1_min <= q1 <= self.q1_max):
             return None
         q2 = float(np.interp(radius, self.radii, self.q2))
@@ -99,23 +106,28 @@ class PolarPlane:
         radius = float(np.interp(joints[2], q3_table, self.radii)) \
             if q3_table[0] < q3_table[-1] else \
             float(np.interp(joints[2], q3_table[::-1], self.radii[::-1]))
-        azimuth = joints[0] + self.azimuth_offset
+        azimuth = self.shoulder_scale * joints[0] + self.azimuth_offset
         angle = azimuth + math.atan2(self.tangential, radius)
         distance = math.hypot(radius, self.tangential)
         return self.origin + distance * np.array([math.cos(angle), math.sin(angle)])
 
 
-def lift_posture(kinematics, joints, dz: float) -> np.ndarray:
-    """Posture dz above the given one, via the URDF jacobian.
+# Empirical: ~4 rad of upperarm rotation per metre of fork height at the
+# calibrated radii (0.06 m travel height -> ~0.24 rad).
+LIFT_RADIANS_PER_METRE = 4.0
 
-    The URDF is not trusted for absolute positions, but a small RELATIVE
-    vertical move only needs the jacobian direction, where its errors are a
-    few percent -- millimetres on a 2 cm lift.
+
+def lift_posture(kinematics, joints, dz: float) -> np.ndarray:
+    """Posture approximately dz above the given one.
+
+    Implemented as a pure upperarm rotation: negative q2 raises the fork on
+    an upward arc from every calibrated posture, so the move can never gain
+    a downward or base-ward component. The URDF jacobian was used here
+    before and crashed the arm (2026-07-28: a +6 cm request from a pick
+    posture folded the lowerarm by -0.8 rad and swept the fork into the
+    base) -- the URDF geometry is too wrong even for relative moves. The
+    exact height does not matter: travel only needs plate clearance.
     """
-    joints = np.asarray(joints, dtype=float)
-    jacobian = kinematics.jacobian_position(joints)
-    target = np.array([0.0, 0.0, float(dz)])
-    step = jacobian.T @ np.linalg.solve(
-        jacobian @ jacobian.T + 1e-6 * np.eye(3), target
-    )
-    return kinematics.clamp_arm(joints + step)
+    joints = np.asarray(joints, dtype=float).copy()
+    joints[1] -= LIFT_RADIANS_PER_METRE * float(dz)
+    return kinematics.clamp_arm(joints)

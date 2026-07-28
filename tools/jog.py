@@ -124,6 +124,7 @@ def main():
             node.refresh()
             print(f'  measured : {[round(v, 4) for v in node.measured]}')
             print(f'  target   : {[round(v, 4) for v in target]}')
+            print(f'  gripper  : measured {node.gripper:.1f} rad')
         elif cmd == 'r':
             node.refresh()
             q = node.measured

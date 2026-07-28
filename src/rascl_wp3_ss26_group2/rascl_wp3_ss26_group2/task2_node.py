@@ -35,12 +35,18 @@ class Task2Node(Node):
                 'polar_table_q2', [0.65, 0.72]).value),
             table_q3=list(self.declare_parameter(
                 'polar_table_q3', [-0.82, -0.05]).value),
+            shoulder_scale=float(self.declare_parameter(
+                'polar_shoulder_scale', 1.0).value),
         )
         self.goal = np.array([
             float(self.declare_parameter('goal_x', 0.30).value),
             float(self.declare_parameter('goal_y', 0.0).value),
         ])
         self.approach_height = float(self.declare_parameter('approach_height', 0.02).value)
+        # Release height above the pickup plane: the held cube's bottom
+        # reaches the plate before the fork does, and pressing on through
+        # fails the trajectory goal tolerance (seen on hardware 2026-07-28).
+        self.place_height = float(self.declare_parameter('place_height', 0.01).value)
         # All horizontal travel happens this far above the pickup plane; the
         # sequence always starts by lifting straight up from wherever the arm
         # is, so a start posture at plate height cannot sweep into the plate.
@@ -52,6 +58,18 @@ class Task2Node(Node):
         self.gripper_close_delta = float(self.declare_parameter(
             'gripper_close_delta', 200.0
         ).value)
+        # Homing zeroes the shaft wherever it happens to be, so the power-on
+        # claw state is unknown. The position reference is the CLOSED end
+        # stop: sweep the claw closed until it stalls (firm, encoder-true),
+        # then open to the ready opening. The open end must NEVER be used as
+        # a reference: the claw slips there (encoder counts on), and driving
+        # far enough disengages the claw gear entirely.
+        self.gripper_full_stroke = float(self.declare_parameter(
+            'gripper_full_stroke', 900.0
+        ).value)
+        self.gripper_ready_from_closed = float(self.declare_parameter(
+            'gripper_ready_from_closed', 250.0
+        ).value)
         self.action_name = str(self.declare_parameter(
             'trajectory_action', '/rascl_arm_controller/follow_joint_trajectory'
         ).value)
@@ -61,6 +79,7 @@ class Task2Node(Node):
         self.state_initialized = False
         self.reported_ready = False
         self.busy = False
+        self.gripper_ready = False
 
         goal_solution = self.polar.solve(self.goal[0], self.goal[1])
         if goal_solution is None:
@@ -96,11 +115,79 @@ class Task2Node(Node):
                     f'Joint states received: arm={np.round(self.current, 4).tolist()}, '
                     f'gripper={self.current_gripper:.2f} rad')
                 self.reported_ready = True
+                self._initialize_gripper()
+
+    def _initialize_gripper(self):
+        """Open the claw to a known state before accepting any cube."""
+        self.busy = True
+        # Lift straight up first: the homed posture can leave the claw tips at
+        # plate height, where the opening sweep would scrape the plate.
+        lifted = lift_posture(self.kinematics, self.current, self.travel_height)
+
+        def lift_for_init_done(ok):
+            if not ok:
+                self.get_logger().error(
+                    'Gripper init: lift away from the plate failed; '
+                    'not accepting cubes')
+                self.busy = False
+                return
+            self.current = lifted
+            self._close_gripper_sweep()
+
+        self.controller.send_arm_async(
+            minimum_jerk_segment(self.current, lifted, self.duration / 2.0),
+            self.current_gripper, lift_for_init_done)
+
+    def _close_gripper_sweep(self):
+        start = self.current_gripper
+        close_sweep_target = start + self.gripper_full_stroke
+        sweep_duration = self.gripper_action_duration * (
+            self.gripper_full_stroke / self.gripper_close_delta)
+        self.get_logger().info(
+            f'Gripper init: closing full stroke {start:.1f} -> '
+            f'{close_sweep_target:.1f} rad over {sweep_duration:.1f} s')
+
+        def closed_done(ok):
+            if not ok:
+                self.get_logger().info(
+                    'Close sweep stalled at the closed end stop (expected)')
+            # The claw is now stalled at the closed end. Unlike the open end
+            # (which slips and would disengage the claw gear) this stall is
+            # firm, so the ACTUAL encoder position is a true reference.
+            closed_end = self.current_gripper
+            ready = closed_end - self.gripper_ready_from_closed
+            self.get_logger().info(
+                f'Gripper init: closed end at {closed_end:.1f} rad, opening to '
+                f'ready opening {ready:.1f} rad')
+            self.controller.send_gripper_async(
+                self.current, closed_end, ready,
+                self.gripper_action_duration * (
+                    self.gripper_ready_from_closed / self.gripper_close_delta),
+                ready_done)
+
+        def ready_done(ok):
+            if not ok:
+                self.get_logger().error(
+                    'Gripper init: move to ready opening failed; '
+                    'not accepting cubes')
+                self.busy = False
+                return
+            self.gripper_ready = True
+            self.busy = False
+            self.get_logger().info('Gripper initialized and open, ready for cubes')
+
+        self.controller.send_gripper_async(
+            self.current, start, close_sweep_target, sweep_duration, closed_done)
 
     def _cube_pose(self, message: Point):
         if not self.state_initialized:
             self.get_logger().info(
                 'Ignoring goal: joint states not yet received',
+                throttle_duration_sec=2.0)
+            return
+        if not self.gripper_ready:
+            self.get_logger().warning(
+                'Ignoring goal: gripper initialization not finished',
                 throttle_duration_sec=2.0)
             return
         if self.busy:
@@ -122,12 +209,8 @@ class Task2Node(Node):
 
         pick_down = pick.joints
         pick_travel = lift_posture(self.kinematics, pick_down, self.travel_height)
-        place_down = place.joints
-        place_travel = lift_posture(self.kinematics, place_down, self.travel_height)
-        # Straight up from wherever the arm currently is, BEFORE any sideways
-        # motion: joint-space interpolation between two plate-height postures
-        # can dip into the plate halfway.
-        start_lifted = lift_posture(self.kinematics, self.current, self.travel_height)
+        place_down = lift_posture(self.kinematics, place.joints, self.place_height)
+        place_travel = lift_posture(self.kinematics, place.joints, self.travel_height)
 
         self.get_logger().info(
             f'Cube ({message.x:.3f}, {message.y:.3f}): radius {pick.radius:.3f} m, '
@@ -145,12 +228,6 @@ class Task2Node(Node):
         def move(points_from, points_to, duration, gripper, next_step):
             segment = minimum_jerk_segment(points_from, points_to, duration)
             self.controller.send_arm_async(segment, gripper, next_step)
-
-        def start_lift_done(ok):
-            if not ok:
-                return fail('initial lift away from the plate')()
-            self.current = start_lifted
-            move(start_lifted, pick_travel, self.duration, gripper_open, approach_done)
 
         def approach_done(ok):
             if not ok:
@@ -217,7 +294,10 @@ class Task2Node(Node):
                 self.get_logger().error('Retreat from goal failed')
             self.busy = False
 
-        move(self.current, start_lifted, self.duration / 2.0, gripper_open, start_lift_done)
+        # The sequence starts at travel height by construction: gripper init
+        # parks the arm lifted, and every cube ends with a lifted retreat. So
+        # travel directly to above the cube, no initial lift needed.
+        move(self.current, pick_travel, self.duration, gripper_open, approach_done)
 
 
 def main(args=None):

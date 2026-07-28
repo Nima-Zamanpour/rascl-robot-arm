@@ -3,39 +3,73 @@ wp3_tsk1:
     trajectory_file: /root/ws/src/rascl_wp3_ss26_group2/data/task1_trajectory.csv
     trajectory_action: /rascl_arm_controller/follow_joint_trajectory
     final_hold_seconds: 5.0
+    # Claw referencing at startup -- same measured values as wp3_tsk2 below.
+    gripper_action_duration: 2.0
+    gripper_close_delta: 420.0
+    gripper_full_stroke: 1300.0
+    gripper_ready_from_closed: 800.0
 
 wp3_tsk2:
   ros__parameters:
     urdf_path: /root/ws/install/rascl_description/share/rascl_description/urdf/rasclOnlyBaseShoulder.urdf
     # Drop-off XY position (plate frame, metres). The pickup/placement height
     # is fixed below.
-    goal_x: -0.12
-    goal_y: 0.185
+    # WP3 requires the target radius to EQUAL the maximum feasible radius, on
+    # the robot's right side. Set on the plate square (250, 30) mm -- a
+    # measured calibration anchor (fit residual 0.8 mm), physical radius
+    # 0.2552 m = the maximum feasible radius within the model's edge
+    # tolerance. Recompute if the calibrated maximum radius changes!
+    goal_x: 0.250
+    goal_y: 0.030
     # Vertical clearance for approach/retreat, executed via the URDF jacobian
     # (relative moves only -- the URDF is not trusted for absolute positions).
     approach_height: 0.02
-    # Empirical polar calibration, fitted 2026-07-28 by tools/fit_polar.py from
-    # calib_points.csv (6 points, XY RMS 9.2 mm). Height is inherited from the
-    # posture table (all postures collected at physical cube height), so no
-    # model z is involved. See polar.py for the model.
-    polar_origin_x: -0.0397
-    polar_origin_y: -0.0441
-    polar_azimuth_offset: 1.309697   # rad (+75.04 deg)
-    polar_tangential: 0.025
-    # Posture table: radius (m) -> (q2, q3), single consistent branch only.
-    # The alternative-branch posture (q2=0.6889, q3=-0.22, r=0.234) is
-    # intentionally excluded.
-    polar_table_radius: [0.1792, 0.2440, 0.2945, 0.3036]
-    polar_table_q2: [0.6488, 0.6488, 0.7000, 0.7200]
-    polar_table_q3: [-0.82, -0.44, -0.11, -0.05]
+    # Release the cube this far above the pickup plane so its bottom does not
+    # get pressed into the plate (which times out the trajectory goal).
+    # 0.01 dropped the cube visibly; 0.003 is a gentle set-down now that the
+    # goal sits on a measured calibration anchor (height error 1-2 mm).
+    place_height: 0.003
+    # Empirical polar calibration, fitted 2026-07-28 (late) by
+    # tools/fit_polar.py from calib_points.csv rows 7-21 (15 fresh points,
+    # XY RMS 1.9 mm, max 4.0 mm). The six older rows are EXCLUDED: they were
+    # measured before the homing fixes, under a silently wrong joint zero.
+    # The shoulder scale (physical rad per software rad, exactly 5:4
+    # transmission mismatch vs the configured counts_per_rev) is REQUIRED:
+    # without it the fit degrades to RMS 9.5 mm with azimuth-dependent
+    # errors up to 17 mm at |q1| > 0.8.
+    polar_origin_x: -0.0036
+    polar_origin_y: 0.0004
+    polar_azimuth_offset: 1.558881   # rad (+89.32 deg)
+    polar_tangential: -0.0055
+    polar_shoulder_scale: 1.25024
+    # Posture table: radius (m) -> (q2, q3), one monotone branch selected
+    # from the fitted postures (same-radius duplicates dropped, the
+    # smaller-residual entry kept).
+    polar_table_radius: [0.1247, 0.1468, 0.1612, 0.1717, 0.1847, 0.1876, 0.2234, 0.2266, 0.2318, 0.2472, 0.2540]
+    polar_table_q2: [0.6388, 0.5988, 0.6100, 0.5788, 0.5988, 0.6100, 0.6600, 0.6700, 0.6700, 0.6800, 0.6900]
+    polar_table_q3: [-0.84, -0.70, -0.63, -0.59, -0.55, -0.54, -0.28, -0.23, -0.21, -0.13, -0.12]
     motion_duration: 8.0
     gripper_action_duration: 2.0
     # Relative shaft rotation for cube pickup: positive closes the claw.
-    # Stall-grasp: the drive stalls on the cube on purpose; measured full
-    # stroke ~500 rad, grip-to-release ~110 rad, ready opening = grip - 140.
-    gripper_close_delta: 200.0
+    # Measured with tools/jog.py on 2026-07-28 (one consistent session):
+    # empty-claw closed end stop at 979.6, ready opening (cube + 2-3 mm per
+    # side) at 446.4, grip-past-ready ~94 (cross-checked over two sessions).
+    # close_delta = (ready 800 - grip 439 from closed) + 60 stall margin.
+    # The wide ready opening buys ~9 mm per side of lateral tolerance against
+    # the ~1 cm polar-calibration error (a tight cube+3mm opening lands a
+    # finger ON the cube and blocks the descend, seen 2026-07-28).
+    gripper_close_delta: 420.0
+    # Startup claw initialization references the CLOSED end stop: sweep
+    # closing until the firm stall, then open by ready_from_closed. NEVER
+    # reference the open end: the claw slips there and driving far enough
+    # disengages the claw gear. The sweep exceeds the largest possible
+    # open-to-closed distance (~1130 measured).
+    gripper_full_stroke: 1300.0
+    # 800 from closed ~= cube + 9-10 mm per side; stays well inside the
+    # gear-safe range (operator demonstrated ~1000 from closed as safe).
+    gripper_ready_from_closed: 800.0
     # Feasible annulus = calibrated posture-table range (documentation; the
     # node enforces it via the polar table itself).
-    minimum_feasible_radius: 0.1792
-    maximum_feasible_radius: 0.3036
+    minimum_feasible_radius: 0.1247
+    maximum_feasible_radius: 0.2540
     trajectory_action: /rascl_arm_controller/follow_joint_trajectory

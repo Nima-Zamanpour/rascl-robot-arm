@@ -70,11 +70,14 @@ def main():
         print('  !! very few redundant points; residuals will underestimate error')
 
     def residuals(params):
-        ox, oy, b, tangential = params[:4]
-        radii = params[4:]
+        ox, oy, b, tangential, scale = params[:5]
+        radii = params[5:]
         out = []
         for q, m, index in zip(joints, measured, posture_index):
-            phi = q[0] + b
+            # The shoulder transmission differs from the configured
+            # counts_per_rev by a constant factor (5:4 as built), so the
+            # physical azimuth is scale * q1 + b.
+            phi = scale * q[0] + b
             rotation = np.array([[np.cos(phi), -np.sin(phi)],
                                  [np.sin(phi), np.cos(phi)]])
             predicted = np.array([ox, oy]) + rotation @ np.array(
@@ -86,12 +89,13 @@ def main():
     for b0 in (0.0, np.pi / 2, np.pi, -np.pi / 2):
         for t0 in (0.0, 0.05, -0.05):
             attempt = least_squares(
-                residuals, [0.0, 0.0, b0, t0] + [0.25] * n_postures, method='lm')
+                residuals, [0.0, 0.0, b0, t0, 1.25] + [0.25] * n_postures,
+                method='lm')
             if best is None or attempt.cost < best.cost:
                 best = attempt
 
-    ox, oy, b, tangential = best.x[:4]
-    radii = best.x[4:]
+    ox, oy, b, tangential, scale = best.x[:5]
+    radii = best.x[5:]
     # Normalise to positive radii (flip the azimuth offset by pi if needed).
     if np.mean(radii) < 0.0:
         radii, tangential = -radii, -tangential
@@ -109,7 +113,8 @@ def main():
     print(f'\nfit: RMS {rms * 1000:.1f} mm, max {errors.max() * 1000:.1f} mm')
     print(f'origin = ({ox * 1000:+.1f}, {oy * 1000:+.1f}) mm, '
           f'azimuth offset = {np.degrees(b):+.2f} deg, '
-          f'tangential = {tangential * 1000:+.1f} mm')
+          f'tangential = {tangential * 1000:+.1f} mm, '
+          f'shoulder scale = {scale:.5f}')
 
     order = np.argsort(radii)
     table = [(radii[i], *postures[i]) for i in order]
@@ -126,6 +131,7 @@ def main():
     print(f'    polar_origin_y: {oy:.4f}')
     print(f'    polar_azimuth_offset: {b:.6f}   # rad ({np.degrees(b):+.2f} deg)')
     print(f'    polar_tangential: {tangential:.4f}')
+    print(f'    polar_shoulder_scale: {scale:.5f}')
     print(f'    polar_table_radius: [{", ".join(f"{row[0]:.4f}" for row in table)}]')
     print(f'    polar_table_q2: [{", ".join(f"{v:.4f}" for v in q2_column)}]')
     print(f'    polar_table_q3: [{", ".join(f"{v:.4f}" for v in q3_column)}]')
