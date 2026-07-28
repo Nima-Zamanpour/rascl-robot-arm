@@ -1,0 +1,38 @@
+# Task 1 cube layout and timing -- INPUT file for tools/generate_task1.py.
+# All plate coordinates in millimetres on the box-plate grid.
+#
+# WP3 rules encoded here (wp3.txt):
+#   - cube1 sits at the LARGEST radius, left of the reference switch;
+#   - cubes 2&3 start stacked (2 bottom, 3 top) near the reference switch,
+#     radius between cube1 and the goal;
+#   - the goal tower sits at the SMALLEST radius, right side;
+#   - stack order at the goal: 1 bottom, 2 middle, 3 top.
+# Cube 3 must be parked once (it starts on top of cube 2, but is the last
+# to go onto the tower), so it gets a temporary spot at an in-between
+# radius.
+#
+# PROVISIONAL coordinates -- confirm on the plate before the final run:
+cube1: [-220, 120]      # radius 0.247 m, left side (measured anchor)
+pair: [-30, 170]        # radius 0.172 m, near the reference switch (anchor)
+park: [-90, 210]        # cube 3 temporary spot, radius 0.227 m (anchor)
+goal: [100, 70]         # tower, radius 0.125 m (smallest), right side
+                        # (measured anchor); its inward level compensation
+                        # extrapolates the posture table slightly -- allowed
+                        # for offline generation only.
+
+cube_size_mm: 40
+
+# Motion timing (seconds per segment).
+travel_duration: 8.0
+vertical_duration: 4.0
+gripper_duration: 3.0
+# Vertical clearance for travel and the gentle set-down offset (metres).
+travel_height: 0.06
+place_height: 0.003
+# Radial compensation (mm, outward positive) applied at stack level 0/1/2.
+# MEASURED on hardware 2026-07-29: without compensation a level-1 cube
+# lands outward of the cube below; -20 overshot (landed inward), so the
+# true drift is ~10 mm per cube height.
+# Tuning rule: if level N still lands X mm outward, SUBTRACT X from its
+# entry; if it lands X mm inward, ADD X.
+level_radial_comp_mm: [0.0, -10.0, -20.0]
