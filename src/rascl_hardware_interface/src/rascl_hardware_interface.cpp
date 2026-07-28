@@ -189,6 +189,18 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_configure(
   if (ecx_init(&ecx_context, adapter_.c_str()) > 0) {
       if (ecx_config_init(&ecx_context) > 0) {
     RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "%d slaves found.", ecx_context.slavecount);
+    // Slaves left mid-session (crash, kill -9, watchdog trip) queue emergency
+    // telegrams in their mailboxes; SOEM's mailbox parser can segfault when
+    // those interleave with the SDO traffic of ecx_config_map_group. Discard
+    // them and clear SOEM's error stack before any mailbox use.
+    for (int slave = 1; slave <= ecx_context.slavecount; ++slave) {
+      ecx_mbxempty(&ecx_context, slave, EC_TIMEOUTRXM);
+    }
+    {
+      ec_errort pending;
+      while (ecx_poperror(&ecx_context, &pending)) {
+      }
+    }
     ecx_config_map_group(&ecx_context, &IOmap, 0);
     expected_wkc_ =
       ecx_context.grouplist[0].outputsWKC * 2 + ecx_context.grouplist[0].inputsWKC;
@@ -365,6 +377,78 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_activate(
 
   refresh_targets();
 
+  // Emergency telegrams queued in a slave's mailbox (left over from an
+  // aborted session, or produced under EMI) interleave with SDO replies and
+  // can crash SOEM's mailbox parser. Drain the mailbox and SOEM's error
+  // stack before every SDO transaction.
+  auto drain_mailbox = [&](uint16_t slave) {
+    ecx_mbxempty(&ecx_context, slave, EC_TIMEOUTRXM);
+    ec_errort pending;
+    while (ecx_poperror(&ecx_context, &pending)) {
+    }
+  };
+
+  // Write 0x6060 and confirm via 0x6061: mailbox traffic to single slaves is
+  // lossy (EMI), and a silently-missed switch leaves that drive in the
+  // previous mode. A joint that never entered Homing does not move, its
+  // statusword bit 12 can still read as "attained", and the home ends up
+  // wherever the arm happened to be started.
+  auto set_mode_verified = [&](uint16_t slave, int8_t mode, uint16_t controlword) {
+    for (int attempt = 0; attempt < 5; ++attempt) {
+      drain_mailbox(slave);
+      ecx_SDOwrite(&ecx_context, slave, 0x6060, 0, FALSE, sizeof(mode), &mode, EC_TIMEOUTRXM);
+      pump_pdo(controlword, 2);
+      int8_t displayed = 0;
+      int size = sizeof(displayed);
+      drain_mailbox(slave);
+      const int workcount =
+        ecx_SDOread(&ecx_context, slave, 0x6061, 0, FALSE, &size, &displayed, EC_TIMEOUTRXM);
+      if (workcount > 0 && displayed == mode) {
+        return true;
+      }
+      pump_pdo(controlword, 2);
+    }
+    return false;
+  };
+
+  // Gripper has no limit switches; use Homing Method 35 (Current Position).
+  // Written BEFORE the drives are enabled: the MC5004 rejects homing-
+  // parameter writes in Operation Enabled state, which made the old
+  // (unverified) write fail silently -- the gripper then homed with the
+  // factory method 19, hunting for a switch it does not have and grinding
+  // into the closed end stop.
+  {
+    const uint16_t slave = 4;
+    int8_t readback = 0;
+    bool method_set = false;
+    // 37 is the current CiA402 number for "home = current position"; 35 is
+    // its deprecated predecessor. Firmwares accept one or the other.
+    for (int8_t homing_method : {int8_t{37}, int8_t{35}}) {
+      for (int attempt = 0; attempt < 3 && !method_set; ++attempt) {
+        drain_mailbox(slave);
+        ecx_SDOwrite(&ecx_context, slave, 0x6098, 0, FALSE, sizeof(homing_method), &homing_method, EC_TIMEOUTRXM);
+        pump_pdo(0x0000, 2);
+        int size = sizeof(readback);
+        drain_mailbox(slave);
+        method_set =
+          ecx_SDOread(&ecx_context, slave, 0x6098, 0, FALSE, &size, &readback, EC_TIMEOUTRXM) > 0 &&
+          readback == homing_method;
+      }
+      if (method_set) {
+        RCLCPP_INFO(
+          rclcpp::get_logger("RASCLHardwareInterface"),
+          "Slave %u: gripper homing method set to %d (current position)", slave, readback);
+        break;
+      }
+    }
+    if (!method_set) {
+      RCLCPP_ERROR(
+        rclcpp::get_logger("RASCLHardwareInterface"),
+        "Slave %u: could not set gripper homing method 37/35 (0x6098 reads %d)", slave, readback);
+      return hardware_interface::CallbackReturn::ERROR;
+    }
+  }
+
   // ── Pass 1: Enable ALL drives over the PDO controlword ──────────────────
   pump_pdo(0x0000, 3);   // guarantee a rising edge for the fault-reset bit
   pump_pdo(0x0080, 5);   // fault reset
@@ -393,30 +477,104 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_activate(
     }
   }
 
+  auto param_or = [this](const std::string & key, const std::string & fallback) {
+    auto it = info_.hardware_parameters.find(key);
+    return it != info_.hardware_parameters.end() ? it->second : fallback;
+  };
+  const bool do_tuck = param_or("pre_homing_tuck", "true") != "false";
+  const int tuck_torque_limit = std::stoi(param_or("tuck_torque_limit", "400"));
+  const int homing_torque_limit = std::stoi(param_or("homing_torque_limit", "700"));
+  // 0x6077 (torque actual, per-mille of rated) sits at byte 16 of each
+  // slave's TxPDO block; used as the contact detector below.
+  const uint32_t torque_offset = 16;
+
+  // ── Pass 1.5: torque-guarded tuck away from the plate ────────────────────
+  // Homing physically sweeps every joint. From a start posture resting on
+  // the box plate the upperarm's positive-direction search grinds the fork
+  // into the plate (the limit switches are angle switches and never trigger
+  // on contact). So first raise the upperarm and fold the lowerarm by a
+  // fixed relative amount in CSP mode; the joint is frozen the moment its
+  // torque says it presses against anything (plate, hard stop), so the move
+  // is safe from every start posture.
+  if (do_tuck) {
+    refresh_targets();
+    auto tuck_joint = [&](size_t j, double delta_rad, int cycles) {
+      const uint16_t slave = j + 1;
+
+      uint8_t interp_time_value = 10;
+      int8_t interp_time_index = -3;
+      drain_mailbox(slave);
+      ecx_SDOwrite(&ecx_context, slave, 0x60C2, 1, FALSE, sizeof(interp_time_value), &interp_time_value, EC_TIMEOUTRXM);
+      ecx_SDOwrite(&ecx_context, slave, 0x60C2, 2, FALSE, sizeof(interp_time_index), &interp_time_index, EC_TIMEOUTRXM);
+      if (!set_mode_verified(slave, 8, 0x000F)) {
+        RCLCPP_WARN(
+          rclcpp::get_logger("RASCLHardwareInterface"),
+          "Slave %u: no CSP mode for the tuck - skipping its tuck move", slave);
+        return;
+      }
+
+      const double delta_counts = delta_rad / (2.0 * M_PI) * counts_per_rev_[j];
+      const int32_t start_target = last_target_counts_[j];
+      for (int k = 1; k <= cycles; ++k) {
+        const uint8_t * inputs = ecx_context.slavelist[slave].inputs;
+        if (inputs != nullptr) {
+          const auto torque = static_cast<int16_t>(read_u16(inputs + torque_offset));
+          if (std::abs(torque) > tuck_torque_limit) {
+            const double moved_rad =
+              static_cast<double>(last_target_counts_[j] - start_target) /
+              counts_per_rev_[j] * 2.0 * M_PI;
+            RCLCPP_WARN(
+              rclcpp::get_logger("RASCLHardwareInterface"),
+              "Slave %u: tuck stopped after %.3f rad (torque %d, limit %d)",
+              slave, moved_rad, torque, tuck_torque_limit);
+            // Re-anchor on the actual position so no residual press stays
+            // commanded.
+            last_target_counts_[j] = read_i32(inputs + tx_actual_position_offset_[j]);
+            break;
+          }
+        }
+        last_target_counts_[j] =
+          start_target + static_cast<int32_t>(delta_counts * k / cycles);
+        pump_pdo(0x000F, 1);
+      }
+      pump_pdo(0x000F, 10);  // settle
+      refresh_targets();
+    };
+
+    RCLCPP_INFO(
+      rclcpp::get_logger("RASCLHardwareInterface"),
+      "Tucking the arm away from the plate before homing (upperarm up, lowerarm folded)...");
+    tuck_joint(1, -0.40, 300);  // upperarm: negative = away from the plate, ~3 s
+    tuck_joint(2, -0.40, 300);  // lowerarm: negative = fold the fork inward/up
+  }
+
   // ── Pass 2: Set ALL drives to Factory Homing Mode (Mode 6) ──────────────
   // Mailbox use is fine here: motors are stationary. Pump between rounds so
   // the watchdog stays fed.
   for (size_t j = 0; j < num_joints; ++j) {
     uint16_t slave = j + 1;
 
-    if (slave == 4) {
-      // Gripper has no limit switches; use Homing Method 35 (Current Position)
-      int8_t homing_method = 35;
-      ecx_SDOwrite(&ecx_context, slave, 0x6098, 0, FALSE, sizeof(homing_method), &homing_method, EC_TIMEOUTRXM);
+    if (!set_mode_verified(slave, 6, 0x000F)) {
+      RCLCPP_ERROR(
+        rclcpp::get_logger("RASCLHardwareInterface"),
+        "Slave %u never confirmed Homing mode via 0x6061 - check its EtherCAT link/EMI shielding.",
+        slave);
+      return hardware_interface::CallbackReturn::ERROR;
     }
-
-    int8_t mode = 6;
-    ecx_SDOwrite(&ecx_context, slave, 0x6060, 0, FALSE, sizeof(mode), &mode, EC_TIMEOUTRXM);
-    pump_pdo(0x000F, 2);
   }
 
   // ── Pass 3+4: Start homing (rising edge on bit 4) and wait for attained ──
   RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Starting Factory Homing (Mode 6) on all joints...");
   std::vector<bool> homed(num_joints, false);
+  std::vector<int> torque_over(num_joints, 0);
+  std::vector<int> torque_peak(num_joints, 0);
   int timeout = 0;
   bool all_done = false;
 
-  while (!all_done && timeout++ < 1500) { // 30 second timeout
+  // ~90 s: the search runs at the drives' configured low homing speeds, and a
+  // start posture on the far side of a sensor legitimately needs a long sweep.
+  const int homing_timeout_cycles = 4500;
+  while (!all_done && timeout++ < homing_timeout_cycles) {
     pump_pdo(0x001F, 1);
 
     all_done = true;
@@ -432,26 +590,58 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_activate(
         continue;
       }
       const uint16_t sw = read_u16(inputs);
+      // Contact watchdog: homing cannot be steered, but it can be stopped.
+      // Sustained torque above the limit means the joint is pressing against
+      // the plate or a hard stop instead of sweeping freely.
+      const auto torque = static_cast<int16_t>(read_u16(inputs + torque_offset));
+      torque_peak[j] = std::max(torque_peak[j], std::abs(static_cast<int>(torque)));
+      torque_over[j] = (std::abs(torque) > homing_torque_limit) ? torque_over[j] + 1 : 0;
+      if (torque_over[j] > 10) { // ~0.2 s of sustained press
+        RCLCPP_ERROR(
+          rclcpp::get_logger("RASCLHardwareInterface"),
+          "Slave %zu: homing aborted - sustained torque %d (limit %d), joint is "
+          "pressing against something. Re-position the arm and restart.",
+          j + 1, torque, homing_torque_limit);
+        pump_pdo(0x000F, 5);  // drop the homing-start bit: halt the search
+        pump_pdo(0x0006, 5);  // disable drives
+        return hardware_interface::CallbackReturn::ERROR;
+      }
       if (sw & 0x1000) { // Homing Attained
-        RCLCPP_INFO(rclcpp::get_logger("RASCLHardwareInterface"), "Slave %zu: Homing Attained!", j + 1);
+        RCLCPP_INFO(
+          rclcpp::get_logger("RASCLHardwareInterface"),
+          "Slave %zu: Homing Attained! (peak torque %d)", j + 1, torque_peak[j]);
         homed[j] = true;
       } else if (sw & 0x2000) { // Homing Error
         RCLCPP_ERROR(rclcpp::get_logger("RASCLHardwareInterface"), "Slave %zu: Homing Error (Drive Faulted?)", j + 1);
         return hardware_interface::CallbackReturn::ERROR;
       } else {
         all_done = false;
+        if (timeout % 250 == 0) { // ~every 5 s
+          // Statusword bit 10 (target reached) low + bit 12 low = search still
+          // running; both low with no motion points at a dead home sensor.
+          RCLCPP_INFO(
+            rclcpp::get_logger("RASCLHardwareInterface"),
+            "Slave %zu still homing (statusword 0x%04X, actual position %d, torque %d)",
+            j + 1, sw, read_i32(inputs + tx_actual_position_offset_[j]), torque);
+        }
       }
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
   }
 
   if (!all_done) {
-    RCLCPP_WARN(rclcpp::get_logger("RASCLHardwareInterface"), "Homing TIMEOUT! Some joints did not find home within 30s.");
+    // A silently-missed home makes every subsequent motion wrong (the zero
+    // ends up wherever the joint happened to be), so refuse to start instead.
+    RCLCPP_ERROR(rclcpp::get_logger("RASCLHardwareInterface"), "Homing TIMEOUT! Some joints did not find home within 90s.");
     for (size_t j = 0; j < num_joints; ++j) {
       if (!homed[j]) {
-        RCLCPP_WARN(rclcpp::get_logger("RASCLHardwareInterface"), "--> Slave %zu failed to home. Assuming current position as zero.", j + 1);
+        RCLCPP_ERROR(
+          rclcpp::get_logger("RASCLHardwareInterface"),
+          "--> Slave %zu failed to home. Re-position the arm (e.g. lay it on the plate) and restart.",
+          j + 1);
       }
     }
+    return hardware_interface::CallbackReturn::ERROR;
   }
 
   // ── Pass 5: Stop Homing on ALL joints ────────────────────────────────────
@@ -471,6 +661,7 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_activate(
   for (size_t j = 0; j < num_joints; ++j) {
     const uint16_t slave = j + 1;
 
+    drain_mailbox(slave);
     uint8_t interp_time_value = 10;  // matches the 10 ms CSP streaming cycle
     int8_t interp_time_index = -3;   // 10^-3 seconds = ms
     ecx_SDOwrite(&ecx_context, slave, 0x60C2, 1, FALSE, sizeof(interp_time_value), &interp_time_value, EC_TIMEOUTRXM);
@@ -484,16 +675,11 @@ hardware_interface::CallbackReturn RASCLHardwareInterface::on_activate(
       ecx_SDOwrite(&ecx_context, slave, 0x6065, 0, FALSE, sizeof(following_error_window), &following_error_window, EC_TIMEOUTRXM);
     }
 
-    int8_t mode = 8;  // Cyclic Synchronous Position
-    ecx_SDOwrite(&ecx_context, slave, 0x6060, 0, FALSE, sizeof(mode), &mode, EC_TIMEOUTRXM);
-
-    int8_t displayed_mode = 0;
-    int os = sizeof(displayed_mode);
-    ecx_SDOread(&ecx_context, slave, 0x6061, 0, FALSE, &os, &displayed_mode, EC_TIMEOUTRXM);
-    if (displayed_mode != 8) {
+    if (!set_mode_verified(slave, 8, 0x0006)) {  // Cyclic Synchronous Position
       RCLCPP_ERROR(
         rclcpp::get_logger("RASCLHardwareInterface"),
-        "Slave %zu did not enter CSP mode (0x6061 reports %d)", j + 1, displayed_mode);
+        "Slave %u never confirmed CSP mode via 0x6061 - check its EtherCAT link/EMI shielding.",
+        slave);
       return hardware_interface::CallbackReturn::ERROR;
     }
 
