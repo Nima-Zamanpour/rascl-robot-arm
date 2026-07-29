@@ -1,5 +1,8 @@
 #!/usr/bin/bash
-IMAGE_NAME=ros2-irs-rascl
+# Group-specific names: the lab machine is shared and another group runs
+# the same tooling -- a common name would silently attach to THEIR
+# container (and their image builds would shadow ours).
+IMAGE_NAME=${IMAGE_NAME:-ros2-irs-rascl-gruppe2}
 CONTAINER_NAME=${CONTAINER_NAME:-$IMAGE_NAME}
 
 set -e
