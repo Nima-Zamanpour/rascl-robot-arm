@@ -14,6 +14,7 @@ import time
 from geometry_msgs.msg import Point, TransformStamped
 import numpy as np
 import rclpy
+from rclpy.clock import Clock, ClockType
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile
@@ -32,6 +33,8 @@ PERIOD = 0.01
 class PhysicsNode(Node):
     def __init__(self):
         super().__init__('physics_sim')
+        # The system time may be set back; timers that follow it would stop for that long.
+        self.steady = Clock(clock_type=ClockType.STEADY_TIME)
         # x, y (mm) and number of cubes for each starting stack.
         stacks = self.declare_parameter(
             'stacks', [-220.0, 120.0, 1.0, -30.0, 170.0, 2.0]).value
@@ -53,7 +56,7 @@ class PhysicsNode(Node):
         self.create_subscription(JointState, 'robot_joint_commands', self._command, 10)
         self.ticks = 0
         self.last = time.monotonic()
-        self.create_timer(PERIOD, self._tick)
+        self.create_timer(PERIOD, self._tick, clock=self.steady)
 
     def _start_camera(self):
         self.camera = camera.ArmCamera(self.simulation)
@@ -72,7 +75,7 @@ class PhysicsNode(Node):
             depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         self.plate.publish(self._index_markers())
         rate = float(self.declare_parameter('camera_rate', 5.0).value)
-        self.create_timer(1.0 / rate, self._take_picture)
+        self.create_timer(1.0 / rate, self._take_picture, clock=self.steady)
 
     def _take_picture(self):
         picture = self.camera.image()
