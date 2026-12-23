@@ -34,15 +34,16 @@ jobs:
         run: |
           docker run --rm -v "$PWD:/root/ws" rascl bash -c \
             "source /opt/ros/jazzy/setup.bash && colcon build --event-handlers console_direct+"
+      # Each demo passes and stops as soon as its last message appears in the output.
       - name: Run the simulated stacking demo
         run: |
           docker run --rm -v "$PWD:/root/ws" rascl bash -c \
-            "source install/setup.bash && (timeout 180 ros2 launch rascl_simulation \
-            task1_demo.launch.py rviz:=false 2>&1 || true) | tee demo.log"
-          grep -q "Task 1 trajectory completed" demo.log
+            "source install/setup.bash && grep -m1 'Task 1 trajectory completed' \
+            <(timeout 180 ros2 launch rascl_simulation task1_demo.launch.py rviz:=false 2>&1 \
+            | tee /dev/stderr)"
       - name: Run the simulated sorting demo
         run: |
           docker run --rm -v "$PWD:/root/ws" rascl bash -c \
-            "source install/setup.bash && (timeout 300 ros2 launch rascl_simulation \
-            sort_demo.launch.py rviz:=false 2>&1 || true) | tee sort.log"
-          grep -q "3 of 3 cubes at their goals" sort.log
+            "source install/setup.bash && grep -m1 '3 of 3 cubes at their goals' \
+            <(timeout 300 ros2 launch rascl_simulation sort_demo.launch.py rviz:=false 2>&1 \
+            | tee /dev/stderr)"
