@@ -1,5 +1,6 @@
 """Shared ROS helpers for the WP3 task nodes."""
 
+import math
 from pathlib import Path
 
 import rclpy
@@ -9,8 +10,12 @@ from .kinematics import ARM_JOINTS, GRIPPER_JOINT
 
 
 def joint_values(message: JointState, names: tuple[str, ...]) -> list[float] | None:
+    """The positions of these joints, or None while any of them is unknown.
+
+    The controller reports NaN until the first message from the drives arrives.
+    """
     values = dict(zip(message.name, message.position))
-    if not all(name in values for name in names):
+    if not all(math.isfinite(values.get(name, math.nan)) for name in names):
         return None
     return [float(values[name]) for name in names]
 

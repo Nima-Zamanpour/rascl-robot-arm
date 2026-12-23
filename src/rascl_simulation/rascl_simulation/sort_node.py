@@ -26,9 +26,6 @@ READY_FROM_CLOSED = 800.0       # rad, see wp3.yaml
 INIT_LIFT = 0.24                # rad, away from the plate before the gripper moves
 MIN_CLOSING = 400.0             # rad, the gripper moves about 800 to its closed stop
 SETTLE = 0.4                    # seconds between stopping and taking a picture
-QUEUE = 10                      # joint states that may wait to be read
-SILENCE = 1.0                   # seconds without joint states before subscribing again
-MAX_SILENCES = 10
 COLOURS = {'blue': (0.15, 0.49, 0.88), 'orange': (0.96, 0.45, 0.19), 'green': (0.0, 0.72, 0.58)}
 
 
@@ -42,15 +39,11 @@ class SortNode(Node):
             'trajectory_action', '/rascl_arm_controller/follow_joint_trajectory').value))
         self.position = None            # measured motor angles
         self.gripper_ready = 0.0        # motor angle of the ready opening
-        self.old_states = None          # waiting: joint states to skip after a movement
-        self.heard = False              # joint states arrived since the last check
-        self.silences = 0
         self.picture_after = None       # waiting for a picture taken after this time
         self.procedure = None
         self.goal_markers = self.create_publisher(
             MarkerArray, 'goals', QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-        self._subscribe()
-        self.create_timer(SILENCE, self._check_joint_states)
+        self.create_subscription(JointState, '/joint_states', self._joint_state, 10)
         self.create_subscription(Detection3DArray, 'cube_detections', self._detections, 10)
         self._draw_goals()
 
@@ -61,32 +54,9 @@ class SortNode(Node):
         if values is None:
             return
         self.position = np.array(values)
-        self.heard, self.silences = True, 0
         if self.procedure is None:
             self.procedure = self._run()
             self._advance(None)
-        elif self.old_states is not None:
-            self.old_states -= 1
-            if self.old_states < 0:
-                self.old_states = None
-                self._advance(float(self.position[3]) - self.gripper_ready)
-
-    def _subscribe(self):
-        self.joint_states = self.create_subscription(
-            JointState, '/joint_states', self._joint_state, QUEUE)
-
-    def _check_joint_states(self):
-        """Subscribe again if the joint states stop, so that no old position is used."""
-        if self.heard or self.procedure is None:
-            self.heard = False
-            return
-        self.silences += 1
-        if self.silences > MAX_SILENCES:
-            self.get_logger().error('No joint states, giving up')
-            raise SystemExit(1)
-        self.get_logger().warning('No joint states, subscribing again')
-        self.destroy_subscription(self.joint_states)
-        self._subscribe()
 
     def _detections(self, message: Detection3DArray):
         if self.picture_after is None or Time.from_msg(message.header.stamp) < self.picture_after:
@@ -120,8 +90,7 @@ class SortNode(Node):
         if not succeeded:
             self.get_logger().error(f'Movement failed: {label}')
             raise SystemExit(1)
-        # The queue may still hold positions from before the end of the movement.
-        self.old_states = QUEUE
+        self._advance(float(self.position[3]) - self.gripper_ready)
 
     # --- the procedure --------------------------------------------------------------
 
@@ -132,7 +101,7 @@ class SortNode(Node):
         closed = lifted + [0.0, 0.0, 0.0, GRIPPER_STROKE]
         yield Move(minimum_jerk_segment(start, lifted, 3.0), 'lift')
         stalled = yield Move(minimum_jerk_segment(lifted, closed, 5.0), 'find the closed end stop')
-        if stalled - start[3] < MIN_CLOSING:
+        if not stalled - start[3] >= MIN_CLOSING:
             self.get_logger().error(
                 f'The gripper did not close: it moved only {stalled - start[3]:.1f} rad')
             raise SystemExit(1)
