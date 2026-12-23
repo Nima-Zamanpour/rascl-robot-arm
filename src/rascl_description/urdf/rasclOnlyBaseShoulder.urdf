@@ -1,5 +1,9 @@
 <?xml version="1.0"?>
-<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="pacr">
+<robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="rascl">
+  <xacro:arg name="hardware_plugin" default="rascl_hardware_interface/RASCLHardwareInterface" />
+  <xacro:arg name="use_fake_hardware" default="false" />
+  <xacro:arg name="adapter" default="enp2s0" />
+
   <link name="world" />
 
   <joint name="base_link_joint" type="fixed">
@@ -28,7 +32,7 @@
     <child link="shoulder" />
     <origin xyz="0 0 0.057441" rpy="0 0 0" />
     <axis xyz="0 0 1" />
-    <limit lower="-1.97" upper="1.95" effort="100" velocity="100" />
+    <limit lower="-1.560" upper="1.576" effort="100" velocity="100" />
   </joint>
 
   <link name="shoulder">
@@ -45,7 +49,7 @@
     <child link="upperarm" />
     <origin xyz="-0.01 -0.006 0.066" rpy="-1.570796327 0 0" />
     <axis xyz="0 0 1" />
-    <limit lower="-1.44" upper="1.46" effort="100" velocity="100" />
+    <limit lower="-1.168" upper="1.152" effort="100" velocity="100" />
   </joint>
 
   <link name="upperarm">
@@ -68,7 +72,7 @@
     <child link="lowerarm" />
     <origin xyz="0.17 0.08 0.0" rpy="0 0 0" />
     <axis xyz="0 0 1" />
-    <limit lower="-1.41" upper="1.43" effort="100" velocity="100" />
+    <limit lower="-1.144" upper="1.128" effort="100" velocity="100" />
   </joint>
 
   <link name="lowerarm">
@@ -225,17 +229,17 @@
     </collision>
   </link>
 
-  <ros2_control name="pacr_hardware_interface" type="system">
+  <ros2_control name="rascl_hardware_interface" type="system">
     <hardware>
-      <plugin>rascl_hardware_interface/RASCLHardwareInterface</plugin>
-      <param name="use_fake_hardware">false</param><!-- set to false to connect to real hardware via SOEM -->
-      <param name="adapter">enx3c18a0256def</param><!-- interface name of ethernet usb dongle, standard en0, can be obtained with terminal command 'ifconfig' -->
+      <plugin>$(arg hardware_plugin)</plugin>
+      <param name="use_fake_hardware">$(arg use_fake_hardware)</param>
+      <param name="adapter">$(arg adapter)</param>
     </hardware>
 
     <joint name="shoulder_joint">
       <command_interface name="position">
-        <param name="min">-3.12024</param>
-        <param name="max">1.4758</param>
+        <param name="min">-1.560</param>
+        <param name="max">1.576</param>
         <param name="initial_value">0.0</param>
       </command_interface>
       <state_interface name="position" />
@@ -243,8 +247,8 @@
 
     <joint name="upperarm_joint">
       <command_interface name="position">
-        <param name="min">-1.4</param>
-        <param name="max">1.08172</param>
+        <param name="min">-1.168</param>
+        <param name="max">1.152</param>
         <param name="initial_value">0.0</param>
       </command_interface>
       <state_interface name="position" />
@@ -252,8 +256,8 @@
 
     <joint name="lowerarm_joint">
       <command_interface name="position">
-        <param name="min">-0.903</param>
-        <param name="max">1.57</param>
+        <param name="min">-1.144</param>
+        <param name="max">1.128</param>
         <param name="initial_value">0.0</param>
       </command_interface>
       <state_interface name="position" />

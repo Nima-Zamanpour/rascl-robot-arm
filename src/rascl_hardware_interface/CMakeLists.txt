@@ -34,6 +34,7 @@ ament_target_dependencies(rascl_hardware_interface
 target_link_libraries(rascl_hardware_interface soem)
 
 add_executable(rascl_calibrate_limits src/rascl_calibrate_limits.cpp)
+target_include_directories(rascl_calibrate_limits PRIVATE include)
 target_link_libraries(rascl_calibrate_limits soem)
 
 add_executable(rascl_csp_probe src/rascl_csp_probe.cpp)

@@ -37,7 +37,7 @@ MAX_STEP = 0.15          # rad, per jog command
 SLOW_SPEED = 0.25        # rad/s for absolute moves (g / z)
 JOG_DURATION = 1.5       # s, per jog step
 # Conservative limits (URDF values, tighter than rascl_calibration.txt).
-LIMITS = ((-1.97, 1.95), (-1.44, 1.46), (-1.41, 1.43))
+LIMITS = ((-1.560, 1.576), (-1.168, 1.152), (-1.144, 1.128))
 
 
 class Jog(Node):

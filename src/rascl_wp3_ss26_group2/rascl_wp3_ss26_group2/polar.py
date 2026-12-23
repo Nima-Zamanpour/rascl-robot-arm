@@ -11,8 +11,8 @@ pickup plane therefore uses the calibration measurements directly:
 * height is inherited from the table postures, which were all collected at
   the physical cube height -- no model z is involved anywhere.
 
-The table postures MUST form a single consistent branch (monotone q2 and q3
-versus radius); same-radius alternative branches must not be mixed in.
+The table postures MUST form a single consistent branch (q3 monotone versus
+radius); same-radius alternative branches must not be mixed in.
 """
 
 from dataclasses import dataclass
@@ -38,8 +38,8 @@ class PolarPlane:
         table_radius,
         table_q2,
         table_q3,
-        q1_min: float = -1.97,
-        q1_max: float = 1.95,
+        q1_min: float = -1.560,
+        q1_max: float = 1.576,
         shoulder_scale: float = 1.0,
     ):
         self.origin = np.array([origin_x, origin_y], dtype=float)

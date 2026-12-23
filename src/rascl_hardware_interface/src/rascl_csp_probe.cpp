@@ -1,3 +1,5 @@
+#include <soem/soem.h>
+
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -6,21 +8,16 @@
 #include <thread>
 #include <vector>
 
-#include <soem/soem.h>
-
-namespace
-{
+namespace {
 char io_map[4096];
 ecx_contextt context;
 
-void write_u16(uint8_t *buffer, uint16_t value)
-{
+void write_u16(uint8_t* buffer, uint16_t value) {
   buffer[0] = static_cast<uint8_t>(value & 0xffU);
   buffer[1] = static_cast<uint8_t>((value >> 8U) & 0xffU);
 }
 
-void write_i32(uint8_t *buffer, int32_t value)
-{
+void write_i32(uint8_t* buffer, int32_t value) {
   const uint32_t bits = static_cast<uint32_t>(value);
   buffer[0] = static_cast<uint8_t>(bits & 0xffU);
   buffer[1] = static_cast<uint8_t>((bits >> 8U) & 0xffU);
@@ -28,31 +25,22 @@ void write_i32(uint8_t *buffer, int32_t value)
   buffer[3] = static_cast<uint8_t>((bits >> 24U) & 0xffU);
 }
 
-int32_t read_i32(const uint8_t *buffer)
-{
-  const uint32_t bits =
-    static_cast<uint32_t>(buffer[0]) |
-    (static_cast<uint32_t>(buffer[1]) << 8U) |
-    (static_cast<uint32_t>(buffer[2]) << 16U) |
-    (static_cast<uint32_t>(buffer[3]) << 24U);
+int32_t read_i32(const uint8_t* buffer) {
+  const uint32_t bits = static_cast<uint32_t>(buffer[0]) | (static_cast<uint32_t>(buffer[1]) << 8U) |
+                        (static_cast<uint32_t>(buffer[2]) << 16U) | (static_cast<uint32_t>(buffer[3]) << 24U);
   return static_cast<int32_t>(bits);
 }
 
-bool sdo_write(uint16_t slave, uint16_t index, uint8_t subindex, int size, void *value)
-{
-  return ecx_SDOwrite(
-    &context, slave, index, subindex, FALSE, size, value, EC_TIMEOUTRXM) > 0;
+bool sdo_write(uint16_t slave, uint16_t index, uint8_t subindex, int size, void* value) {
+  return ecx_SDOwrite(&context, slave, index, subindex, FALSE, size, value, EC_TIMEOUTRXM) > 0;
 }
 
-bool sdo_read(uint16_t slave, uint16_t index, uint8_t subindex, int size, void *value)
-{
+bool sdo_read(uint16_t slave, uint16_t index, uint8_t subindex, int size, void* value) {
   int actual_size = size;
-  return ecx_SDOread(
-    &context, slave, index, subindex, FALSE, &actual_size, value, EC_TIMEOUTRXM) > 0;
+  return ecx_SDOread(&context, slave, index, subindex, FALSE, &actual_size, value, EC_TIMEOUTRXM) > 0;
 }
 
-bool enable_csp(uint16_t slave)
-{
+bool enable_csp(uint16_t slave) {
   uint16_t controlword = 0x0080;
   if (!sdo_write(slave, 0x6040, 0, sizeof(controlword), &controlword)) return false;
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -65,8 +53,7 @@ bool enable_csp(uint16_t slave)
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
   uint8_t displayed_mode = 0;
   if (!sdo_read(slave, 0x6061, 0, sizeof(displayed_mode), &displayed_mode) || displayed_mode != 8) {
-    std::cerr << "Slave " << slave << " did not report CSP mode, display="
-              << static_cast<int>(displayed_mode) << "\n";
+    std::cerr << "Slave " << slave << " did not report CSP mode, display=" << static_cast<int>(displayed_mode) << "\n";
     return false;
   }
 
@@ -80,8 +67,7 @@ bool enable_csp(uint16_t slave)
 
 }  // namespace
 
-int main(int argc, char **argv)
-{
+int main(int argc, char** argv) {
   if (argc < 2 || argc > 4) {
     std::cerr << "Usage: " << argv[0] << " <ifname> [slave=1] [delta_counts=10000]\n";
     return 1;
@@ -120,18 +106,15 @@ int main(int argc, char **argv)
     ecx_readstate(&context);
     operational = true;
     for (int index = 1; index <= context.slavecount; ++index) {
-      operational = operational &&
-        context.slavelist[index].state == EC_STATE_OPERATIONAL;
+      operational = operational && context.slavelist[index].state == EC_STATE_OPERATIONAL;
     }
   }
   if (!operational) {
     std::cerr << "EtherCAT did not reach operational state\n";
     ecx_readstate(&context);
     for (int index = 1; index <= context.slavecount; ++index) {
-      std::cerr << "slave " << index << " state=0x"
-                << std::hex << context.slavelist[index].state
-                << " AL=0x" << context.slavelist[index].ALstatuscode
-                << std::dec << "\n";
+      std::cerr << "slave " << index << " state=0x" << std::hex << context.slavelist[index].state << " AL=0x"
+                << context.slavelist[index].ALstatuscode << std::dec << "\n";
     }
     ecx_close(&context);
     return 1;
@@ -151,11 +134,10 @@ int main(int argc, char **argv)
     }
   }
 
-  std::cout << "Slave " << slave << " start=" << start[slave]
-            << " target=" << start[slave] + delta << " counts\n";
+  std::cout << "Slave " << slave << " start=" << start[slave] << " target=" << start[slave] + delta << " counts\n";
   for (int cycle = 0; cycle < 500; ++cycle) {
     for (int index = 1; index <= context.slavecount; ++index) {
-      uint8_t *outputs = context.slavelist[index].outputs;
+      uint8_t* outputs = context.slavelist[index].outputs;
       if (outputs == nullptr) {
         std::cerr << "Slave " << index << " has no RxPDO buffer\n";
         ecx_close(&context);
@@ -168,16 +150,14 @@ int main(int argc, char **argv)
     ecx_send_processdata(&context);
     const int wkc = ecx_receive_processdata(&context, EC_TIMEOUTRET);
     if (cycle % 50 == 0) {
-      const uint8_t *inputs = context.slavelist[slave].inputs;
+      const uint8_t* inputs = context.slavelist[slave].inputs;
       if (inputs == nullptr) {
         std::cerr << "Slave " << slave << " has no TxPDO buffer\n";
         ecx_close(&context);
         return 1;
       }
-      const uint16_t status = static_cast<uint16_t>(inputs[0]) |
-        static_cast<uint16_t>(inputs[1]) << 8U;
-      std::cout << "cycle=" << cycle << " WKC=" << wkc
-                << " status=0x" << std::hex << status << std::dec
+      const uint16_t status = static_cast<uint16_t>(inputs[0]) | static_cast<uint16_t>(inputs[1]) << 8U;
+      std::cout << "cycle=" << cycle << " WKC=" << wkc << " status=0x" << std::hex << status << std::dec
                 << " actual=" << read_i32(inputs + 4) << "\n";
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -186,7 +166,7 @@ int main(int argc, char **argv)
   std::cout << "Returning slave " << slave << " to start position\n";
   for (int cycle = 0; cycle < 500; ++cycle) {
     for (int index = 1; index <= context.slavecount; ++index) {
-      uint8_t *outputs = context.slavelist[index].outputs;
+      uint8_t* outputs = context.slavelist[index].outputs;
       if (outputs == nullptr) {
         std::cerr << "Slave " << index << " has no RxPDO buffer during return\n";
         ecx_close(&context);
@@ -202,7 +182,7 @@ int main(int argc, char **argv)
 
   for (int cycle = 0; cycle < 10; ++cycle) {
     for (int index = 1; index <= context.slavecount; ++index) {
-      uint8_t *outputs = context.slavelist[index].outputs;
+      uint8_t* outputs = context.slavelist[index].outputs;
       if (outputs != nullptr) {
         write_u16(outputs, 0x0006);
         write_i32(outputs + 2, start[index]);

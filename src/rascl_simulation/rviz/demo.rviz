@@ -1,0 +1,50 @@
+Panels: []
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/RobotModel
+      Name: RobotModel
+      Enabled: true
+      Alpha: 1
+      Description Source: Topic
+      Description Topic:
+        Value: /robot_description
+        Durability Policy: Transient Local
+      Visual Enabled: true
+      Collision Enabled: false
+      Value: true
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Cubes
+      Enabled: true
+      Topic:
+        Value: /scene
+      Value: true
+  Enabled: true
+  Global Options:
+    Background Color: 250; 250; 250
+    Fixed Frame: world
+    Frame Rate: 30
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/MoveCamera
+  Value: true
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Name: Current View
+      Distance: 0.72
+      Focal Point:
+        X: -0.05
+        Y: 0.07
+        Z: 0.12
+      Focal Shape Fixed Size: true
+      Pitch: 0.36
+      Yaw: 1.15
+      Near Clip Distance: 0.01
+      Value: Orbit (rviz)
+    Saved: ~
+Window Geometry:
+  Hide Left Dock: true
+  Hide Right Dock: true
+  Height: 720
+  Width: 960

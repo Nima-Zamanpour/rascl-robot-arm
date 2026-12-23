@@ -14,7 +14,6 @@ RUN apt-get update && \
   apt-get autoremove -y && \
   apt-get clean && \
   rm -rf /var/lib/apt/lists/*
-RUN python3 -m pip install --break-system-packages pysoem
 
 # Pinocchio provides URDF-based FK, Jacobians, and numerical IK. scipy is
 # pip-installed alongside so its version matches the pip numpy (the apt scipy
@@ -26,8 +25,8 @@ RUN python3 -m pip install --no-cache-dir --break-system-packages --ignore-insta
 RUN python3 -m pip install --no-cache-dir --break-system-packages \
   pysoem==1.1.12
 
-# Clone SOEM (stable tag or master as needed)
-RUN git clone --depth 1 https://github.com/OpenEtherCATsociety/SOEM.git /opt/SOEM \
+# Build SOEM from a fixed release so the image stays reproducible
+RUN git clone --depth 1 --branch v2.0.1 https://github.com/OpenEtherCATsociety/SOEM.git /opt/SOEM \
   && mkdir -p /opt/SOEM/build && cd /opt/SOEM/build \
   && cmake .. -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DCMAKE_INSTALL_PREFIX=/usr/local \
   && cmake --build . -- -j$(nproc) \

@@ -34,7 +34,8 @@ After a crash or Ctrl+C, power-cycle the robot before relaunching.
 
 ## Feasible region -- how it was determined
 
-The URDF geometry deviates from the real arm at centimetre level, so ALL
+Positions computed from the URDF deviate from the real arm at centimetre level
+(the zero positions of the motors and the URDF differ), so ALL
 positioning is based on an empirical polar calibration
 (`rascl_wp3_ss26_group2/polar.py`):
 

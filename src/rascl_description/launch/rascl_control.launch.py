@@ -1,15 +1,12 @@
-import os
-from ament_index_python.packages import get_package_share_directory
 from launch import LaunchDescription
-from launch.actions import RegisterEventHandler, TimerAction
+from launch.actions import DeclareLaunchArgument, RegisterEventHandler
 from launch.event_handlers import OnProcessExit, OnProcessStart
-from launch.substitutions import Command, FindExecutable, PathJoinSubstitution
+from launch.substitutions import (
+    Command, FindExecutable, LaunchConfiguration, PathJoinSubstitution)
 from launch_ros.actions import Node
 from launch_ros.substitutions import FindPackageShare
 
 def generate_launch_description():
-    rascl_description_dir = get_package_share_directory('rascl_description')
-
     robot_description_content = Command(
         [
             PathJoinSubstitution([FindExecutable(name="xacro")]),
@@ -21,6 +18,8 @@ def generate_launch_description():
                     "rasclOnlyBaseShoulder.urdf",
                 ]
             ),
+            " use_fake_hardware:=", LaunchConfiguration("use_fake_hardware"),
+            " adapter:=", LaunchConfiguration("adapter"),
         ]
     )
     robot_description = {"robot_description": robot_description_content}
@@ -76,6 +75,12 @@ def generate_launch_description():
 
     return LaunchDescription(
         [
+            DeclareLaunchArgument(
+                "adapter", default_value="enp2s0",
+                description="Network interface connected to the EtherCAT drives"),
+            DeclareLaunchArgument(
+                "use_fake_hardware", default_value="false",
+                description="Echo commands as states instead of using the robot"),
             robot_state_pub_node,
             control_node,
             delay_jsb_spawner,

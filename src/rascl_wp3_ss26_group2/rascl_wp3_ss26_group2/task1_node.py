@@ -19,7 +19,7 @@ from .trajectory import minimum_jerk_segment, read_csv
 ARM_JOINTS = ('shoulder_joint', 'upperarm_joint', 'lowerarm_joint')
 GRIPPER_JOINT = 'gripper_shaft_joint'
 EXPECTED_JOINTS = ARM_JOINTS + (GRIPPER_JOINT,)
-UPPERARM_LIMITS = (-1.44, 1.46)
+UPPERARM_LIMITS = (-1.168, 1.152)
 
 
 class Task1Node(Node):

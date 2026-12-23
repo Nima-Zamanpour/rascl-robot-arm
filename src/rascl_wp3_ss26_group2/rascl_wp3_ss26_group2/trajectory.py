@@ -89,21 +89,39 @@ def write_csv(path: str | Path, joint_names: Iterable[str], points: Iterable[Tra
 
 
 def read_csv(path: str | Path) -> tuple[tuple[str, ...], list[TrajectoryPoint]]:
+    """Read a trajectory file and recover its velocities and accelerations.
+
+    The file stores positions only. Sending zero velocities instead would ask
+    the trajectory controller to stop at every waypoint, so the derivatives are
+    reconstructed with central differences.
+    """
+    times = []
+    rows = []
     with Path(path).open(newline='') as stream:
         reader = csv.reader(stream)
-        header = tuple(next(reader))
+        header = tuple(next(reader, ()))
         if not header or header[0] != 'time_from_start':
             raise ValueError('trajectory CSV must start with time_from_start')
         names = header[1:]
-        points = []
-        previous_time = -1.0
         for row in reader:
             time = float(row[0])
-            if time <= previous_time:
+            if times and time <= times[-1]:
                 raise ValueError('trajectory timestamps must be strictly increasing')
-            positions = np.asarray([float(value) for value in row[1:]], dtype=float)
-            if positions.shape != (len(names),):
+            if len(row) != len(header):
                 raise ValueError('trajectory row dimension does not match header')
-            points.append(TrajectoryPoint(time, positions, np.zeros_like(positions), np.zeros_like(positions)))
-            previous_time = time
+            times.append(time)
+            rows.append([float(value) for value in row[1:]])
+    if len(times) < 2:
+        raise ValueError('trajectory needs at least two points')
+
+    positions = np.asarray(rows, dtype=float)
+    velocities = np.gradient(positions, times, axis=0)
+    # Every trajectory starts and ends at rest.
+    velocities[0] = 0.0
+    velocities[-1] = 0.0
+    accelerations = np.gradient(velocities, times, axis=0)
+    points = [
+        TrajectoryPoint(*values)
+        for values in zip(times, positions, velocities, accelerations)
+    ]
     return names, points
