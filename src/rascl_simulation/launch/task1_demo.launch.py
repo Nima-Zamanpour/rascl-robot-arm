@@ -1,4 +1,4 @@
-"""Stack three cubes in RViz: real task node and controllers, simulated motors."""
+"""Stack three cubes in RViz: real task node and controllers, simulated physics."""
 
 from launch import LaunchDescription
 from launch.actions import DeclareLaunchArgument, RegisterEventHandler
@@ -17,7 +17,7 @@ def generate_launch_description():
     robot_description = {'robot_description': ParameterValue(Command([
         FindExecutable(name='xacro'), ' ',
         PathJoinSubstitution([description, 'urdf', 'rasclOnlyBaseShoulder.urdf']),
-        ' hardware_plugin:=mock_components/GenericSystem',
+        ' hardware_plugin:=', LaunchConfiguration('hardware_plugin'),
     ]), value_type=str)}
 
     control = Node(
@@ -27,8 +27,9 @@ def generate_launch_description():
     # The model is drawn from the converted angles, not from the motor angles.
     state_publisher = Node(
         package='robot_state_publisher', executable='robot_state_publisher',
-        parameters=[robot_description], remappings=[('joint_states', 'model_joint_states')])
-    viewer = Node(package='rascl_simulation', executable='sim_viewer', output='screen')
+        parameters=[robot_description, {'publish_frequency': 100.0}],
+        remappings=[('joint_states', 'model_joint_states')])
+    physics = Node(package='rascl_simulation', executable='physics_sim', output='screen')
     rviz = Node(
         package='rviz2', executable='rviz2',
         arguments=['-d', PathJoinSubstitution([simulation, 'rviz', 'demo.rviz'])],
@@ -43,6 +44,10 @@ def generate_launch_description():
 
     return LaunchDescription([
         DeclareLaunchArgument('rviz', default_value='true', description='Open RViz'),
-        control, state_publisher, viewer, rviz, spawner,
+        DeclareLaunchArgument(
+            'hardware_plugin',
+            default_value='joint_state_topic_hardware_interface/JointStateTopicSystem',
+            description='Older installations: topic_based_ros2_control/TopicBasedSystem'),
+        physics, control, state_publisher, rviz, spawner,
         RegisterEventHandler(OnProcessExit(target_action=spawner, on_exit=[task])),
     ])

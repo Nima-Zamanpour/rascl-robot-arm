@@ -1,1 +1,1 @@
-"""Kinematic RViz simulation of the RASCL arm."""
+"""Physics simulation of the RASCL arm."""

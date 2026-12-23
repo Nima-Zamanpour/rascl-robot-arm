@@ -1,18 +1,23 @@
 import csv
+import importlib.util
 from pathlib import Path
 import xml.etree.ElementTree as ET
 
 import numpy as np
 import pytest
+import yaml
 
 from rascl_simulation import arm_model
 from rascl_simulation.arm_model import CUBE_SIZE
-from rascl_simulation.scene import Scene
+from rascl_simulation.physics import ArmSimulation
+from rascl_simulation.rehearsal import rehearse
 from rascl_wp3_ss26_group2.trajectory import read_csv
 
 ROOT = Path(__file__).resolve().parents[3]
 URDF = ROOT / 'src/rascl_description/urdf/rasclOnlyBaseShoulder.urdf'
 TRAJECTORY = ROOT / 'src/rascl_simulation/data/sim_task1_trajectory.csv'
+LAYOUT = ROOT / 'src/rascl_wp3_ss26_group2/data/task1_layout.yaml'
+STACKS = [(-0.22, 0.12, 1), (-0.03, 0.17, 2)]
 
 
 @pytest.fixture(scope='module')
@@ -51,15 +56,50 @@ def test_trajectory_stays_inside_the_joint_limits(urdf_joints):
         assert column.max() < float(limit.get('upper'))
 
 
-def test_trajectory_builds_the_tower():
-    _, points = read_csv(TRAJECTORY)
-    scene = Scene([(-0.22, 0.12, 1), (-0.03, 0.17, 2)])
-    for point in points:
-        opening = arm_model.finger_opening(arm_model.SHAFT_AT_READY - point.positions[3])
-        scene.update(arm_model.grasp_position(point.positions[:3]),
-                     arm_model.motor_to_model(point.positions[:3])[0], opening)
-    assert scene.held is None
-    first, second, third = (cube.position for cube in scene.cubes)
-    # Cube 1 at the bottom, 2 in the middle, 3 on top.
-    for level, position in enumerate((first, second, third)):
-        np.testing.assert_allclose(position, (0.1, 0.07, (level + 0.5) * CUBE_SIZE), atol=0.002)
+def test_fingers_are_symmetric_and_match_their_collision_shapes(urdf_joints):
+    centre = float(urdf_joints['gripper_shaft_joint'].find('origin').get('xyz').split()[2])
+    for name in ('gripper_fork1_joint', 'gripper_fork2_joint'):
+        assert float(urdf_joints[name].find('origin').get('xyz').split()[2]) == centre
+    for name in ('gripper_fork1', 'gripper_fork2'):
+        link = ET.parse(URDF).getroot().find(f"link[@name='{name}']")
+        assert (link.find('visual/origin').get('xyz')
+                == link.find('collision/origin').get('xyz'))
+
+
+def test_gripper_stalls_at_the_closed_stop_and_on_a_cube():
+    simulation = ArmSimulation([])
+    simulation.command[3] = 1300.0
+    simulation.step(2.0)
+    # Started 800 rad from closed, so the stop is reached long before 1300.
+    assert simulation.motor_positions[3] == pytest.approx(800.0, abs=10.0)
+
+    x, y, _ = arm_model.grasp_position((0.0, 0.6, -0.6))
+    start = arm_model.solve((x, y, CUBE_SIZE / 2), (0.0, 0.6, -0.6))
+    simulation = ArmSimulation([(x, y, 1)], start=start)
+    simulation.command[3] = 420.0
+    simulation.step(2.0)
+    assert simulation.opening == pytest.approx(CUBE_SIZE, abs=0.001)
+    assert {('cube1', 'finger1'), ('cube1', 'finger2')} <= simulation.contacts()
+
+
+def test_trajectory_builds_the_tower_without_collisions():
+    result = rehearse(read_csv(TRAJECTORY)[1], STACKS)
+    assert result.collisions == []
+    # Cube 1 at the bottom, 2 in the middle, 3 on top, all lying flat.
+    for level, name in enumerate(('cube1', 'cube2', 'cube3')):
+        np.testing.assert_allclose(
+            result.cubes[name], (0.1, 0.07, (level + 0.5) * CUBE_SIZE), atol=0.003)
+        assert result.tilt[name] < np.radians(1.0)
+    assert not any(part.startswith('finger') for pair in result.touching for part in pair)
+
+
+def test_rehearsal_notices_a_cube_carried_too_low(monkeypatch):
+    spec = importlib.util.spec_from_file_location(
+        'planner', ROOT / 'tools/generate_sim_task1.py')
+    planner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(planner)
+    monkeypatch.setattr(planner, 'CARRY_CLEARANCE', -0.05)
+    points, _ = planner.plan(
+        yaml.safe_load(LAYOUT.read_text(encoding='utf-8')), [np.zeros(2)] * 4)
+    collisions = rehearse(points, STACKS).collisions
+    assert ('cube1', 'cube3') in [collision[1:] for collision in collisions]

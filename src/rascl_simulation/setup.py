@@ -19,7 +19,7 @@ setup(
     zip_safe=True,
     maintainer='RASCL group 2',
     maintainer_email='rascl@example.com',
-    description='Kinematic RViz simulation of the RASCL arm stacking cubes.',
+    description='Physics simulation of the RASCL arm stacking cubes.',
     license='MIT',
-    entry_points={'console_scripts': ['sim_viewer = rascl_simulation.viewer:main']},
+    entry_points={'console_scripts': ['physics_sim = rascl_simulation.physics_node:main']},
 )

@@ -11,7 +11,7 @@ Institute of Technology (KIT), summer semester 2026.
 ![The arm stacks three cubes in RViz](docs/images/task1_demo.gif)
 
 *Simulation in RViz, about 4x speed. The task node and controller are the ones used
-on the robot; the motors and cubes are simulated.*
+on the robot; the arm, gripper and cubes are simulated with MuJoCo physics.*
 
 ## What it does
 
@@ -27,7 +27,7 @@ on the robot; the motors and cubes are simulated.*
 | [`rascl_hardware_interface`](src/rascl_hardware_interface) | C++ driver for Faulhaber MC5004 drives: homing, fault handling and position streaming (CSP mode) |
 | [`rascl_description`](src/rascl_description) | URDF, controller configuration and launch files |
 | [`rascl_wp3_ss26_group2`](src/rascl_wp3_ss26_group2) | Trajectory generation, calibration model and the two task nodes |
-| [`rascl_simulation`](src/rascl_simulation) | RViz demo that runs Task 1 without the robot |
+| [`rascl_simulation`](src/rascl_simulation) | Physics simulation (MuJoCo) that runs Task 1 without the robot |
 | [`motor_test`](src/motor_test) | Earlier single-motor exercise: moves a clock hand to hour positions |
 
 Three parts were harder than expected:
@@ -75,7 +75,7 @@ The tests cover the trajectory maths, the calibration model, the joint limits
 and the simulated stacking. They need neither ROS nor the robot:
 
 ```bash
-pip install numpy pyyaml pytest
+pip install numpy pyyaml pytest mujoco
 python3 -m pytest src/rascl_wp3_ss26_group2/test
 python3 -m pytest src/rascl_simulation/test
 ```
@@ -89,7 +89,9 @@ robot**:
   the driver used different encoder scales. Both now share one definition, and
   the stored limits were converted.
 - Task 1 now sends the planned velocities instead of zero at every point.
-- The RViz simulation is new.
+- The physics simulation is new.
+- The URDF had the gripper fingers 5 mm off centre, and their collision shapes
+  43 mm too far forward. Both are corrected.
 - The network interface and simulated hardware are launch arguments.
 
 Re-run the limit calibration before using these changes on hardware.

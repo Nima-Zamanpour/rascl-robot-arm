@@ -184,7 +184,7 @@
   <joint name="gripper_fork1_joint" type="prismatic">
     <parent link="gripper_base" />
     <child link="gripper_fork1" />
-    <origin xyz=" 0 0.05 0.02" rpy="0 0 0" />
+    <origin xyz=" 0 0.05 0.025" rpy="0 0 0" />
     <axis xyz="0 0 1" />
     <limit lower="0" upper="0.02" effort="100" velocity="100" />
   </joint>
@@ -198,7 +198,7 @@
       </geometry>
     </visual>
     <collision>
-      <origin xyz="0.0 0.0215 -0.00" rpy="0 0 3.14159" />
+      <origin xyz="0.0 -0.0215 -0.00" rpy="0 0 3.14159" />
       <geometry>
         <mesh filename="package://rascl_description/gripper/fork.stl" />
       </geometry>
@@ -208,7 +208,7 @@
   <joint name="gripper_fork2_joint" type="prismatic">
     <parent link="gripper_base" />
     <child link="gripper_fork2" />
-    <origin xyz=" 0 0.05 0.02" rpy=" 3.14159 0 3.14159" />
+    <origin xyz=" 0 0.05 0.025" rpy=" 3.14159 0 3.14159" />
     <axis xyz="0 0 1" />
     <limit lower="0" upper="0.02" effort="100" velocity="100" />
   </joint>
@@ -222,7 +222,7 @@
       </geometry>
     </visual>
     <collision>
-      <origin xyz="0.0 0.0215 -0.00" rpy="0 0 3.14159" />
+      <origin xyz="0.0 -0.0215 -0.00" rpy="0 0 3.14159" />
       <geometry>
         <mesh filename="package://rascl_description/gripper/fork.stl" />
       </geometry>

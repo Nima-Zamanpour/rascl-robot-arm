@@ -15,7 +15,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install numpy pyyaml pytest
+      - run: pip install numpy pyyaml pytest mujoco
       - run: python -m pytest src/rascl_wp3_ss26_group2/test
       - run: python -m pytest src/rascl_simulation/test
 
