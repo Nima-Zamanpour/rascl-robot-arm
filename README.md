@@ -128,8 +128,8 @@ Without the meshes, RViz shows only the gripper and the cubes; see
 
 ## Credits
 
-Built by RASCL lab group 2. The container setup is based on the template
-provided by the course. The driver uses
+Built by RASCL lab group 2: Nima Zamanpour, Zhepei and Jinxi. The container
+setup is based on the template provided by the course. The driver uses
 [SOEM](https://github.com/OpenEtherCATsociety/SOEM).
 
 ## License
