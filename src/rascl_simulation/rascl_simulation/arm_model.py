@@ -65,12 +65,30 @@ def model_to_motor(model):
     return (np.asarray(model, dtype=float) - OFFSET) / SCALE
 
 
-def grasp_position(motor) -> np.ndarray:
-    """Position between the finger pads for the given motor angles."""
+def _gripper_pose(motor) -> np.ndarray:
     pose = np.eye(4)
     for origin, angle in zip(_CHAIN, (*motor_to_model(motor), 0.0)):
         pose = pose @ origin @ _transform((0.0, 0.0, 0.0), (0.0, 0.0, angle))
+    return pose
+
+
+def grasp_position(motor) -> np.ndarray:
+    """Position between the finger pads for the given motor angles."""
+    pose = _gripper_pose(motor)
     return pose[:3, :3] @ GRASP_POINT + pose[:3, 3]
+
+
+def gripper_angles(motor) -> tuple:
+    """Rotation about the vertical and tilt of the gripper (rad).
+
+    The rotation is the direction in which a cube must point to be gripped. The
+    tilt is zero when the fingers point straight down and positive outwards.
+    """
+    pose = _gripper_pose(motor)
+    yaw = math.atan2(pose[0, 2], -pose[1, 2])     # the fingers close along the z axis
+    fingers = pose[:3, 1]
+    outward = fingers[0] * math.cos(yaw) + fingers[1] * math.sin(yaw)
+    return yaw, math.atan2(outward, -fingers[2])
 
 
 def solve(target, seed, tolerance: float = 1e-6) -> np.ndarray:

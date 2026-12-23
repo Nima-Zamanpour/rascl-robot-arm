@@ -7,6 +7,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && \
   apt-get install -y \
   python3-pip python3-numpy python3-scipy ros-jazzy-rviz2 ros-jazzy-rqt-common-plugins ros-jazzy-xacro ros-jazzy-joint-state-publisher-gui ros-jazzy-ros2-control ros-jazzy-ros2-controllers ros-jazzy-joint-state-topic-hardware-interface \
+  ros-jazzy-vision-msgs libegl1 libgl1-mesa-dri \
   libserial-dev \
   curl build-essential less htop tree nano vim neovim \
   && \
@@ -23,7 +24,10 @@ RUN python3 -m pip install --no-cache-dir --break-system-packages --ignore-insta
 
 # Install python dependencies
 RUN python3 -m pip install --no-cache-dir --break-system-packages \
-  pysoem==1.1.12 mujoco
+  pysoem==1.1.12 mujoco opencv-python-headless
+
+# The simulated camera renders without a window
+ENV MUJOCO_GL=egl
 
 # Build SOEM from a fixed release so the image stays reproducible
 RUN git clone --depth 1 --branch v2.0.1 https://github.com/OpenEtherCATsociety/SOEM.git /opt/SOEM \

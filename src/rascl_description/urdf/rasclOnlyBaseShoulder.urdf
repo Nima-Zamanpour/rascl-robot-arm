@@ -2,6 +2,7 @@
 <robot xmlns:xacro="http://www.ros.org/wiki/xacro" name="rascl">
   <xacro:arg name="hardware_plugin" default="rascl_hardware_interface/RASCLHardwareInterface" />
   <xacro:arg name="use_fake_hardware" default="false" />
+  <xacro:arg name="camera" default="false" />
   <xacro:arg name="adapter" default="enp2s0" />
 
   <link name="world" />
@@ -110,6 +111,44 @@
       </geometry>
     </collision>
   </link>
+
+  <!-- Camera on the outer side of the gripper, used by the simulation only.
+       The optical frame has z along the view and x to the right of the image. -->
+  <xacro:if value="$(arg camera)">
+    <joint name="camera_joint" type="fixed">
+      <parent link="gripper_base" />
+      <child link="camera_optical_frame" />
+      <origin xyz="-0.055 0.030 0.025" rpy="-1.692969 -1.570796327 0" />
+    </joint>
+
+    <link name="camera_optical_frame">
+      <visual>
+        <origin xyz="0 0 -0.009" rpy="0 0 0" />
+        <geometry>
+          <box size="0.028 0.024 0.016" />
+        </geometry>
+        <material name="camera_black">
+          <color rgba="0.1 0.1 0.12 1" />
+        </material>
+      </visual>
+      <visual>
+        <origin xyz="0 0 0" rpy="0 0 0" />
+        <geometry>
+          <cylinder radius="0.007" length="0.006" />
+        </geometry>
+        <material name="camera_lens">
+          <color rgba="0.35 0.38 0.45 1" />
+        </material>
+      </visual>
+      <visual>
+        <origin xyz="0 0.027 -0.012" rpy="0 0 0" />
+        <geometry>
+          <box size="0.016 0.036 0.005" />
+        </geometry>
+        <material name="camera_black" />
+      </visual>
+    </link>
+  </xacro:if>
 
   <joint name="gripper_shaft_joint" type="revolute">
     <parent link="gripper_base" />

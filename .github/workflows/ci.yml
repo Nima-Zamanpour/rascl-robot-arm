@@ -15,9 +15,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
-      - run: pip install numpy pyyaml pytest mujoco
+      - run: pip install numpy pyyaml pytest mujoco opencv-python-headless
+      - name: Install software rendering for the simulated camera
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1-mesa-dri
       - run: python -m pytest src/rascl_wp3_ss26_group2/test
-      - run: python -m pytest src/rascl_simulation/test
+      - run: python -m pytest src/rascl_vision/test
+      - run: python -m pytest -rs src/rascl_simulation/test
+        env:
+          MUJOCO_GL: egl
 
   build:
     runs-on: ubuntu-latest
@@ -35,3 +40,9 @@ jobs:
             "source install/setup.bash && (timeout 180 ros2 launch rascl_simulation \
             task1_demo.launch.py rviz:=false 2>&1 || true) | tee demo.log"
           grep -q "Task 1 trajectory completed" demo.log
+      - name: Run the simulated sorting demo
+        run: |
+          docker run --rm -v "$PWD:/root/ws" rascl bash -c \
+            "source install/setup.bash && (timeout 300 ros2 launch rascl_simulation \
+            sort_demo.launch.py rviz:=false 2>&1 || true) | tee sort.log"
+          grep -q "3 of 3 cubes at their goals" sort.log

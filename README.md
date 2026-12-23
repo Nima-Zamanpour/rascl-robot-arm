@@ -13,12 +13,19 @@ Institute of Technology (KIT), summer semester 2026.
 *Simulation in RViz, about 4x speed. The task node and controller are the ones used
 on the robot; the arm, gripper and cubes are simulated with MuJoCo physics.*
 
+![The arm finds three cubes with its camera, nudges them square and sorts them](docs/images/sort_demo.gif)
+
+*Added after the lab, simulation only, about 6x speed: a camera on the arm finds the
+cubes (left). The arm nudges rotated cubes square, then sorts them by colour.*
+
 ## What it does
 
 - **Task 1, stacking:** builds a tower of three cubes from a minimum-jerk
   trajectory that is computed offline (158.9 s, 15,891 points).
 - **Task 2, picking on request:** receives cube positions on a ROS topic while
   running, picks each cube and places it at a fixed goal.
+- **Sorting with a camera (simulation only):** finds randomly placed cubes with a
+  camera on the arm, turns them square by nudging and sorts them by colour.
 
 ## How it works
 
@@ -27,7 +34,8 @@ on the robot; the arm, gripper and cubes are simulated with MuJoCo physics.*
 | [`rascl_hardware_interface`](src/rascl_hardware_interface) | C++ driver for Faulhaber MC5004 drives: homing, fault handling and position streaming (CSP mode) |
 | [`rascl_description`](src/rascl_description) | URDF, controller configuration and launch files |
 | [`rascl_wp3_ss26_group2`](src/rascl_wp3_ss26_group2) | Trajectory generation, calibration model and the two task nodes |
-| [`rascl_simulation`](src/rascl_simulation) | Physics simulation (MuJoCo) that runs Task 1 without the robot |
+| [`rascl_vision`](src/rascl_vision) | Finds cubes on an indexed plate in camera images (OpenCV) |
+| [`rascl_simulation`](src/rascl_simulation) | Physics simulation (MuJoCo), the sorting task and both demos |
 | [`motor_test`](src/motor_test) | Earlier single-motor exercise: moves a clock hand to hour positions |
 
 Three parts were harder than expected:
@@ -64,19 +72,28 @@ source install/setup.bash
 ros2 launch rascl_simulation task1_demo.launch.py
 ```
 
-RViz opens and the arm builds the tower in about a minute and a half. The
-[simulation README](src/rascl_simulation/README.md) explains what is simulated.
+RViz opens and the arm builds the tower in about a minute and a half. For the
+sorting task with the camera:
+
+```bash
+ros2 launch rascl_simulation sort_demo.launch.py
+```
+
+Add `seed:=7` or any other number for a different random layout. The
+[simulation README](src/rascl_simulation/README.md) explains what is simulated and
+how the sorting works.
 
 To run it on the real arm, follow the [operating guide](docs/operation.md).
 
 ## Tests
 
-The tests cover the trajectory maths, the calibration model, the joint limits
-and the simulated stacking. They need neither ROS nor the robot:
+The tests cover the trajectory maths, the calibration model, the joint limits, the
+cube detection and both simulated tasks. They need neither ROS nor the robot:
 
 ```bash
-pip install numpy pyyaml pytest mujoco
+pip install numpy pyyaml pytest mujoco opencv-python-headless
 python3 -m pytest src/rascl_wp3_ss26_group2/test
+python3 -m pytest src/rascl_vision/test
 python3 -m pytest src/rascl_simulation/test
 ```
 
@@ -89,7 +106,7 @@ robot**:
   the driver used different encoder scales. Both now share one definition, and
   the stored limits were converted.
 - Task 1 now sends the planned velocities instead of zero at every point.
-- The physics simulation is new.
+- The physics simulation, the camera and the sorting task are new.
 - The URDF had the gripper fingers 5 mm off centre, and their collision shapes
   43 mm too far forward. Both are corrected.
 - The network interface and simulated hardware are launch arguments.

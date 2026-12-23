@@ -7,6 +7,7 @@ Masses, friction and grip force were not measured on the robot. They are
 plausible values, collected here so they are easy to change.
 """
 
+from dataclasses import dataclass
 import math
 
 import mujoco
@@ -15,14 +16,24 @@ import numpy as np
 from .arm_model import (
     CUBE_SIZE, MIN_OPENING, ORIGINS, finger_opening, model_to_motor, motor_to_model,
     shaft_position)
+from . import camera
 
 TIMESTEP = 0.001
 CUBE_MASS = 0.05          # kg
 GRIP_FORCE = 15.0         # N, motor force limit
 FINGER_FRICTION = 0.8
 CUBE_FRICTION = 0.5
+CUBE_COLOURS = ((0.15, 0.49, 0.88), (0.96, 0.45, 0.19), (0.0, 0.72, 0.58))
 
 ARM_JOINTS = ('shoulder_joint', 'upperarm_joint', 'lowerarm_joint')
+
+# Only needed for the camera: the printed plate, drawn just above the table.
+_PLATE_MATERIAL = """<asset>
+    <texture name="plate" type="2d" file="plate.png"/>
+    <material name="plate" texture="plate"/>
+  </asset>"""
+_PLATE = """<geom name="print" class="visual" type="plane" material="plate"
+          pos="{} {} 0.0002" size="{} {} 0.01"/>"""
 
 _MODEL = """
 <mujoco model="rascl">
@@ -41,13 +52,22 @@ _MODEL = """
       <joint type="slide" axis="0 0 1" range="0 0.015" armature="0.05" damping="5"
              solreflimit="0.003 1" solimplimit="0.95 0.99 0.0002"/>
     </default>
+    <default class="visual">
+      <geom contype="0" conaffinity="0" group="2" mass="0"/>
+    </default>
     <default class="cube">
       <geom type="box" size="{half} {half} {half}" mass="{cube_mass}" contype="2"
             conaffinity="3" condim="4"/>
     </default>
   </default>
+  {plate_material}
+  <visual>
+    <headlight ambient="0.45 0.45 0.45" diffuse="0.35 0.35 0.35" specular="0 0 0"/>
+    <map znear="0.02"/>
+  </visual>
   <worldbody>
-    <light pos="0 0.3 1"/>
+    <light pos="0 0.3 1" diffuse="0.4 0.4 0.4" specular="0 0 0" castshadow="false"/>
+    {plate}
     <geom name="plate" type="plane" size="0.5 0.5 0.01" contype="2" conaffinity="3"/>
     <geom name="base" class="arm" type="cylinder" size="0.08 0.0285" pos="0 0 0.0285"/>
     <body name="shoulder" {shoulder_joint} gravcomp="1">
@@ -66,6 +86,10 @@ _MODEL = """
           <body name="gripper_base" {gripper_base_joint} gravcomp="1">
             <geom name="gripper_base" class="arm" type="box" pos="0 0.0374 0.025"
                   size="0.03 0.014 0.05"/>
+            <geom class="visual" type="box" pos="{camera_mount}" size="0.012 0.008 0.014"
+                  rgba="0.1 0.1 0.12 1"/>
+            <camera name="arm_camera" pos="{camera_position}" xyaxes="{camera_axes}"
+                    fovy="{camera_fovy}"/>
             <body name="finger1" pos="0 0.05 0.025" gravcomp="1">
               <joint name="finger1" class="finger"/>
               <geom name="finger1" class="finger" type="box" pos="0 0.04405 0.0245"
@@ -96,7 +120,7 @@ _MODEL = """
 """
 
 
-def _build(stacks):
+def _build(stacks, plate):
     def placement(name):
         xyz, (roll, pitch, yaw) = ORIGINS[name]
         half = np.array([roll, pitch, yaw]) / 2.0
@@ -106,25 +130,43 @@ def _build(stacks):
         return 'pos="{} {} {}" quat="{} {} {} {}"'.format(*xyz, *quat)
 
     cubes = []
-    for x, y, count in stacks:
+    for x, y, count, *yaw in stacks:
         for level in range(int(count)):
+            red, green, blue = CUBE_COLOURS[len(cubes) % len(CUBE_COLOURS)]
             name = f'cube{len(cubes) + 1}'
             cubes.append(
                 f'<body name="{name}" pos="{x} {y} {(level + 0.5) * CUBE_SIZE}" '
-                f'euler="0 0 {math.atan2(y, x)}"><freejoint/>'
-                f'<geom name="{name}" class="cube"/></body>')
+                f'euler="0 0 {yaw[0] if yaw else math.atan2(y, x)}"><freejoint/>'
+                f'<geom name="{name}" class="cube" rgba="{red} {green} {blue} 1"/></body>')
+    x, y, z = camera.POSITION
     return _MODEL.format(
+        plate_material=_PLATE_MATERIAL if plate else '',
+        plate=_PLATE.format(*plate.centre, *(side / 2.0 for side in plate.size)) if plate else '',
+        camera_position=f'{x} {y} {z}', camera_mount=f'{x} {y - 0.009} {z}',
+        camera_axes='{} {} {} {} {} {}'.format(*camera.RIGHT, *camera.UP),
+        camera_fovy=camera.FIELD_OF_VIEW,
         timestep=TIMESTEP, half=CUBE_SIZE / 2.0, cube_mass=CUBE_MASS, grip=GRIP_FORCE,
         cube_friction=CUBE_FRICTION, finger_friction=FINGER_FRICTION,
         cubes='\n    '.join(cubes), **{name: placement(name) for name in ORIGINS})
 
 
+@dataclass
+class Plate:
+    """A printed plate for the camera to look at."""
+
+    image: bytes     # PNG file, +x to the right and +y up
+    centre: tuple    # metres
+    size: tuple
+
+
 class ArmSimulation:
     """The robot as its drives see it: motor angles in, motor angles out."""
 
-    def __init__(self, stacks, start=(0.0, 0.0, 0.0), start_from_closed: float = 800.0):
-        """``stacks`` lists (x, y, number of cubes), positions in metres."""
-        self.model = mujoco.MjModel.from_xml_string(_build(stacks))
+    def __init__(self, stacks, start=(0.0, 0.0, 0.0), start_from_closed: float = 800.0,
+                 plate: Plate | None = None):
+        """``stacks`` lists (x, y, number of cubes[, yaw]), in metres and radians."""
+        self.model = mujoco.MjModel.from_xml_string(
+            _build(stacks, plate), {'plate.png': plate.image} if plate else {})
         self.data = mujoco.MjData(self.model)
         self.start_from_closed = start_from_closed
         self.cubes = [name for name in (
